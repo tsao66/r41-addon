@@ -4,7 +4,7 @@
 ## Notes: 羅斯福路四段一號：需求互助、開團報名、公會資訊板（r41.site）
 ## Notes-zhTW: 羅斯福路四段一號：需求互助、開團報名、公會資訊板（r41.site）
 ## Author: 羅斯福路四段一號
-## Version: 0.1.0
+## Version: 0.2.0
 ## SavedVariables: R41DB
 
 Core.lua

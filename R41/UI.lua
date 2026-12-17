@@ -686,7 +686,8 @@ SlashCmdList["R41"] = function(msg)
   elseif msg == "debug" then
     R41.db.debug = not R41.db.debug
     R41.Print("除錯訊息：" .. (R41.db.debug and "開" or "關") .. "，待送訊息 " .. R41.QueueSize() .. " 則，你的公會階級 "
-      .. tostring(R41.RankOf(R41.Me())) .. (R41.IsOfficer() and "（幹部）" or ""))
+      .. tostring(R41.RankOf(R41.Me())) .. (R41.IsOfficer() and "（幹部）" or "")
+      .. "，角色全名 " .. R41.FullName(R41.Me()) .. (R41.IsSuperAdmin() and "（最高權限）" or ""))
   else
     R41.Print("/r41 打開視窗 · /r41 post 需求互助 · /r41 raid 開團報名 · /r41 info 公告 · /r41 sync 同步 · /r41 popup 開關登入跳窗")
   end

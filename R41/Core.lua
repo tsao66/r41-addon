@@ -10,13 +10,16 @@ _G.R41 = R41
 ---------------------------------------------------------------------------
 -- 設定
 ---------------------------------------------------------------------------
-R41.VERSION = "0.1.0"
+R41.VERSION = "0.2.0"
 R41.PREFIX = "R41"
 R41.PROTO = "1"
 R41.SITE = "r41.site"
 -- 公會階級編號：會長 = 0，數字越大階級越低。小於或等於這個數字的人算幹部，
 -- 可以編輯公告，也可以刪別人的需求、關別人的團。
 R41.OFFICER_MAX_RANK = 2
+-- 寫死的最高權限角色（角色名-伺服器名，不管公會階級都算幹部）
+-- 官網英雄榜顯示「天地 無用」= 伺服器「天地」的角色「無用」
+R41.SUPER_ADMINS = { "無用-天地" }
 R41.CATS = { "任務團", "副本", "求幫忙做東西", "其他" }
 R41.ROLES = { "T", "H", "D" }
 R41.ROLE_NAME = { T = "坦", H = "補", D = "輸出" }
@@ -211,8 +214,31 @@ local function rankHasOfficerFlags(rankIndex)
   return result
 end
 
+local function myRealm()
+  local r = GetNormalizedRealmName and GetNormalizedRealmName()
+  if (not r or r == "") and GetRealmName then r = GetRealmName() end
+  return (r or ""):gsub("%s", "")
+end
+
+-- 補上伺服器名、去掉空白，變成「角色-伺服器」
+function R41.FullName(name)
+  name = (name or ""):gsub("%s", "")
+  if name == "" then return "" end
+  if not name:find("-", 1, true) then name = name .. "-" .. myRealm() end
+  return name
+end
+
+function R41.IsSuperAdmin(name)
+  local full = R41.FullName(norm(name) or me())
+  for _, a in ipairs(R41.SUPER_ADMINS) do
+    if full == a:gsub("%s", "") then return true end
+  end
+  return false
+end
+
 function R41.IsOfficer(name)
   name = norm(name) or me()
+  if R41.IsSuperAdmin(name) then return true end
   if name == me() then
     if IsGuildLeader and IsGuildLeader() then return true end
     local canEdit = (C_GuildInfo and C_GuildInfo.CanEditOfficerNote) or CanEditOfficerNote
