@@ -199,7 +199,7 @@ if not title then
   title = main:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   title:SetPoint("TOP", 0, -5)
 end
-title:SetText(GOLD .. "R41|r 公會助手 · 羅斯福路四段一號")
+title:SetText(GOLD .. "R41|r 公會助手 " .. GREY .. "v" .. R41.VERSION_LABEL .. "|r · 羅斯福路四段一號")
 
 local body = CreateFrame("Frame", nil, main)
 body:SetPoint("TOPLEFT", 12, -62)
@@ -293,7 +293,11 @@ do
     if Warn(R41.CreatePost(cat, tIn:GetText(), bIn.edit:GetText())) then
       tIn:SetText(""); bIn.edit:SetText("")
       form:Hide()
-      R41.Print("需求已送出。")
+      -- 篩選在別的分類時，新貼文會被藏起來：切回「全部」並捲到最上面，馬上看得到自己這則
+      if filter ~= "全部" and filter ~= cat then filter = "全部" end
+      p:Refresh()
+      if list.SetVerticalScroll then list:SetVerticalScroll(0) end
+      R41.Print("需求已送出（" .. cat .. "）。")
     end
   end)
   newBtn:SetScript("OnClick", function()
@@ -583,7 +587,7 @@ do
   local syncBtn = Button(p, "立即同步", 100, 24)
   syncBtn:SetPoint("BOTTOMLEFT", 258, 0)
   syncBtn:SetScript("OnClick", function() R41.RequestSync(); R41.Print("已向線上會員要資料，稍等幾秒。") end)
-  local ver = Label(p, GREY .. "R41 v" .. R41.VERSION .. "|r", "GameFontHighlightSmall")
+  local ver = Label(p, GREY .. "R41 v" .. R41.VERSION_LABEL .. "|r", "GameFontHighlightSmall")
   ver:SetPoint("BOTTOMRIGHT", -4, 6)
 
   -- 音效設定
@@ -623,6 +627,66 @@ do
   end
   soundBtn:SetScript("OnClick", function() sf:Fill(); sf:Show() end)
   R41.OpenSoundSettings = function() main:Show(); ShowPanel("info"); sf:Fill(); sf:Show() end
+
+  -- 誰有裝插件（不顯示公會階級）
+  local uh = Label(p, GOLD .. "有裝 R41 的人|r")
+  uh:SetPoint("TOPLEFT", 300, -306)
+  local usersLbl = Label(p, "", "GameFontHighlight")
+  usersLbl:SetPoint("TOPLEFT", 300, -329)
+  local usersBtn = Button(p, "名單", 70, 22)
+  usersBtn:SetPoint("TOPLEFT", 450, -324)
+  local uf = Overlay(p)
+  local ut = Label(uf, "", "GameFontNormalLarge")
+  ut:SetPoint("TOPLEFT", 16, -14)
+  local un = Label(uf, GREY .. "只列現在線上、有裝 R41 的公會成員。登入時會自動報到，按「重新整理」再問一次（60 秒一次）。|r", "GameFontHighlightSmall")
+  un:SetPoint("TOPLEFT", 16, -40)
+  un:SetWidth(520)
+  local usf = CreateFrame("ScrollFrame", nil, uf, "UIPanelScrollFrameTemplate")
+  usf:SetPoint("TOPLEFT", 16, -62)
+  usf:SetPoint("BOTTOMRIGHT", -36, 48)
+  local uchild = CreateFrame("Frame", nil, usf)
+  uchild:SetSize(480, 10)
+  usf:SetScrollChild(uchild)
+  local utext = Label(uchild, "", "GameFontHighlight")
+  utext:SetPoint("TOPLEFT", 4, -2)
+  utext:SetWidth(470)
+  utext:SetJustifyV("TOP")
+  if utext.SetSpacing then utext:SetSpacing(3) end
+  local urefresh = Button(uf, "重新整理", 100, 24)
+  urefresh:SetPoint("BOTTOMLEFT", 14, 12)
+  local uclose = Button(uf, "關閉", 90, 24)
+  uclose:SetPoint("BOTTOMRIGHT", -14, 12)
+  uclose:SetScript("OnClick", function() uf:Hide() end)
+
+  local function UsersLine()
+    local n = #R41.AddonUsers()
+    return "線上 " .. GREEN .. n .. "|r 人" .. GREY .. "（7 天內 " .. R41.RecentUserCount(7) .. " 人）|r"
+  end
+  function uf:Fill()
+    local list = R41.AddonUsers()
+    ut:SetText(GOLD .. "有裝 R41 的人|r  線上 " .. #list .. " 人")
+    local lines = {}
+    for i, u in ipairs(list) do
+      local tag = ""
+      if u.me then tag = GREY .. "（你）|r"
+      elseif u.old then tag = RED .. "（舊版）|r"
+      elseif u.newer then tag = GREEN .. "（比你新）|r" end
+      lines[i] = ClassColored(u.name, u.c) .. "  " .. GREY .. "v" .. u.v .. "|r" .. tag
+    end
+    utext:SetText(#lines > 0 and table.concat(lines, "\n") or (GREY .. "還沒有收到報到，按「重新整理」問一次。|r"))
+    local h = (utext.GetStringHeight and utext:GetStringHeight()) or (#lines * 16)
+    uchild:SetHeight(math.max(10, (tonumber(h) or 0) + 8))
+  end
+  local function AskUsers()
+    local ok, wait = R41.RefreshUsers()
+    if ok then R41.Print("已向公會問誰有裝 R41，幾秒內會陸續回來。")
+    else R41.Print("剛剛問過了，" .. (wait or 60) .. " 秒後可以再問。") end
+  end
+  urefresh:SetScript("OnClick", AskUsers)
+  usersBtn:SetScript("OnClick", function() uf:Fill(); uf:Show() end)
+  R41.OpenUsers = function() main:Show(); ShowPanel("info"); uf:Fill(); uf:Show() end
+  R41.AskUsers = AskUsers
+  p.usersLbl, p.usersLine, p.uf = usersLbl, UsersLine, uf
 
   -- 第二排開關
   local alertBtn = Button(p, "", 150, 24)
@@ -676,6 +740,8 @@ do
     p.toggles[2]:SetText("密我 inv 自動邀請：" .. (R41.db.autoInvite and "開" or "關"))
     p.toggles[3]:SetText("小地圖按鈕：" .. (R41.db.minimap and "開" or "關"))
     if R41.IsOfficer() then edit:Show() else edit:Hide() end
+    p.usersLbl:SetText(p.usersLine())
+    if p.uf:IsShown() then p.uf:Fill() end
   end
 end
 
@@ -943,10 +1009,11 @@ local function CreateMinimapButton()
   mm:SetScript("OnEnter", function(self)
     if not GameTooltip then return end
     GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-    GameTooltip:AddLine(GOLD .. "R41|r 公會助手")
+    GameTooltip:AddLine(GOLD .. "R41|r 公會助手 v" .. R41.VERSION_LABEL)
     local np, nr = Counts()
     GameTooltip:AddLine("需求互助 " .. np .. " 則 · 開團中 " .. nr .. " 團", 1, 1, 1)
     if (R41.unread or 0) > 0 then GameTooltip:AddLine("新的 " .. R41.unread .. " 則", 0.25, 1, 0.25) end
+    GameTooltip:AddLine("線上有裝 R41：" .. #R41.AddonUsers() .. " 人", 1, 1, 1)
     GameTooltip:AddLine("左鍵：打開視窗　右鍵：公告　拖曳：移動", 0.7, 0.7, 0.7)
     GameTooltip:Show()
   end)
@@ -1021,6 +1088,12 @@ SlashCmdList["R41"] = function(msg)
   elseif msg == "mute" or msg == "靜音" then
     R41.db.sound.on = not R41.db.sound.on
     R41.Print("R41 音效：" .. (R41.db.sound.on and "開" or "關"))
+  elseif msg == "who" or msg == "名單" or msg == "users" then
+    R41.OpenUsers()
+    local list = R41.AddonUsers()
+    local names = {}
+    for i, u in ipairs(list) do names[i] = u.name .. " v" .. u.v .. (u.old and "（舊版）" or "") end
+    R41.Print("線上有裝 R41：" .. #list .. " 人" .. (#names > 0 and ("：" .. table.concat(names, "、")) or ""))
   elseif msg == "dkp" then
     main:Show(); ShowPanel("dkp")
   elseif msg == "alert" or msg == "提示" then
@@ -1038,7 +1111,7 @@ SlashCmdList["R41"] = function(msg)
       .. tostring(R41.RankOf(R41.Me())) .. (R41.IsOfficer() and "（幹部）" or "")
       .. "，角色全名 " .. R41.FullName(R41.Me()) .. (R41.IsSuperAdmin() and "（最高權限）" or ""))
   else
-    R41.Print("/r41 打開視窗 · post 需求互助 · raid 開團報名 · info 公告 · 規則 發分裝規則 · sync 同步")
+    R41.Print("R41 v" .. R41.VERSION_LABEL .. "：/r41 打開視窗 · post 需求互助 · raid 開團報名 · info 公告 · who 有裝插件的人 · 規則 發分裝規則 · sync 同步")
     R41.Print("開關：popup 登入跳窗 · alert 新需求提示 · inv 密語自動邀請 · minimap 小地圖按鈕 · sound 音效設定 · mute 靜音 · debug 除錯")
   end
 end

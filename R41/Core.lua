@@ -10,7 +10,9 @@ _G.R41 = R41
 ---------------------------------------------------------------------------
 -- 設定
 ---------------------------------------------------------------------------
-R41.VERSION = "0.4.0"
+R41.VERSION = "0.4.1"
+R41.BETA = true
+R41.VERSION_LABEL = R41.VERSION .. (R41.BETA and " BETA" or "")
 R41.PREFIX = "R41"
 R41.PROTO = "1"
 R41.SITE = "r41.site"
@@ -41,8 +43,10 @@ R41.DEFAULT_RULES = {
   "【分裝規則】主天賦用得到、而且比身上好的才按「需求」，其他一律「貪婪」。",
   "副天賦想要的裝備，請先在隊伍頻道問，沒人主天賦需求再拿。",
   "材料、圖紙、世界掉落的綠藍裝全部貪婪。有疑問先喊，不要先按，謝謝！",
-  "紫色裝綁大家全部按「需求」，骰到的人先保管。當場 10G 起標，出價最高的隊友拿走，金幣全隊平分；沒人出價就歸骰到的人。",
+  "紫色裝綁大家全部按「需求」",
 }
+-- 0.4.0 以前的預設第 4 行（紫色裝綁開頭、後面還有起標等文字）；還在用舊預設的人會自動換成新的
+R41.OLD_RULE4_PREFIX = "紫色裝綁大家全部按「需求」"
 
 -- 音效：都用遊戲內建的聲音（SOUNDKIT 名稱，找不到就用編號），不附音效檔。
 -- kits 照順序試，第一個存在的就用。on = 預設開或關。
@@ -190,6 +194,16 @@ end
 ---------------------------------------------------------------------------
 -- 資料庫
 ---------------------------------------------------------------------------
+-- 還沒自己改過、仍是舊版預設的分裝規則：前 3 行和預設一樣，第 4 行是舊的長版本
+function R41.IsOldDefaultRules(lines)
+  local d = R41.DEFAULT_RULES
+  if type(lines) ~= "table" or #lines ~= #d then return false end
+  for i = 1, #d - 1 do if lines[i] ~= d[i] then return false end end
+  local last = lines[#d]
+  if type(last) ~= "string" or last == d[#d] then return false end
+  return last:sub(1, #R41.OLD_RULE4_PREFIX) == R41.OLD_RULE4_PREFIX
+end
+
 local function initDB()
   R41DB = R41DB or {}
   local db = R41DB
@@ -207,6 +221,9 @@ local function initDB()
   if type(db.loot.lines) ~= "table" then
     db.loot.lines = {}
     for i, l in ipairs(R41.DEFAULT_RULES) do db.loot.lines[i] = l end
+  elseif R41.IsOldDefaultRules(db.loot.lines) then
+    for i, l in ipairs(R41.DEFAULT_RULES) do db.loot.lines[i] = l end
+    for i = #R41.DEFAULT_RULES + 1, #db.loot.lines do db.loot.lines[i] = nil end
   end
   -- 音效開關
   db.sound = db.sound or {}
@@ -244,6 +261,7 @@ function R41.Prune()
   for id, r in pairs(db.raids) do
     if R41.RaidExpiry(r) < t then db.raids[id] = nil end
   end
+  if R41.PruneUsers then R41.PruneUsers() end
 end
 
 function R41.MaxUpdated()
@@ -335,18 +353,29 @@ end
 -- 公會名單（判斷幹部）
 ---------------------------------------------------------------------------
 R41.rank = {}
+R41.online = {}       -- 公會名單上誰在線上（名字 -> true/false）
+R41.rosterClass = {}
+R41.rosterAt = 0
 local flagCache = {}
 
 function R41.RefreshRoster()
   if not IsInGuild or not IsInGuild() then return end
   local n = GetNumGuildMembers and GetNumGuildMembers() or 0
   if n == 0 then return end
-  local rank = {}
+  local rank, online, cls = {}, {}, {}
   for i = 1, n do
-    local name, _, rankIndex = GetGuildRosterInfo(i)
-    if name then rank[norm(name)] = rankIndex end
+    local name, _, rankIndex, _, _, _, _, _, isOnline, _, classToken = GetGuildRosterInfo(i)
+    if name then
+      local k = norm(name)
+      rank[k] = rankIndex
+      online[k] = isOnline and true or false
+      if type(classToken) == "string" then cls[k] = classToken end
+    end
   end
   R41.rank = rank
+  R41.online = online
+  R41.rosterClass = cls
+  R41.rosterAt = now()
   flagCache = {}
 end
 
@@ -539,7 +568,10 @@ end
 R41.listeners = {}
 function R41.OnChange(fn) R41.listeners[#R41.listeners + 1] = fn end
 local function changed(kind, data)
-  for _, fn in ipairs(R41.listeners) do pcall(fn, kind, data) end
+  for _, fn in ipairs(R41.listeners) do
+    local ok, err = pcall(fn, kind, data)
+    if not ok then R41.Debug("畫面更新出錯：" .. tostring(err)) end
+  end
 end
 R41.Changed = changed
 
@@ -740,6 +772,135 @@ function R41.RequestSync()
 end
 
 ---------------------------------------------------------------------------
+-- 誰有裝插件（報到）
+-- 登入時在公會插件頻道說一聲「我在，版本 x」並問大家；
+-- 收到問的人，隨機等 1~8 秒用密語回自己的版本（同一個人 60 秒內只回一次）。
+-- 不帶公會階級。
+---------------------------------------------------------------------------
+R41.users = {}             -- 這次上線收到的報到：名字 -> { v = 版本, c = 職業, t = 時間 }
+R41.HELLO_GAP = 60         -- 手動重新整理、回覆同一個人的最短間隔（秒）
+local helloReplied = {}    -- 名字 -> 上次回他的時間
+local helloPending = {}
+local lastHello = -1e9
+local newerNoticed = false
+
+local function myClass()
+  if not UnitClass then return "" end
+  local _, c = UnitClass("player")
+  return type(c) == "string" and c or ""
+end
+
+local function verNums(v)
+  local t = {}
+  for n in tostring(v or ""):gmatch("%d+") do t[#t + 1] = tonumber(n) end
+  return t
+end
+
+-- a < b 回 -1，相同回 0，a > b 回 1
+function R41.CompareVersion(a, b)
+  local x, y = verNums(a), verNums(b)
+  for i = 1, math.max(#x, #y) do
+    local p, q = x[i] or 0, y[i] or 0
+    if p ~= q then return p < q and -1 or 1 end
+  end
+  return 0
+end
+
+local function cleanVer(v)
+  v = tostring(v or ""):sub(1, 16)
+  if not v:match("^%d+[%w%.%-]*$") then return "?" end
+  return v
+end
+
+local function noteUser(name, ver, cls)
+  if not name or name == "" then return end
+  ver = cleanVer(ver)
+  cls = tostring(cls or ""):match("^%u+$") or ""
+  R41.users[name] = { v = ver, c = cls, t = now() }
+  local db = R41.db
+  if db then
+    db.users = db.users or {}
+    db.users[name] = { v = ver, t = now() }
+  end
+  if name ~= me() and ver ~= "?" and not newerNoticed
+     and R41.CompareVersion(ver, R41.VERSION) > 0 then
+    newerNoticed = true
+    R41.Print("公會裡有人用更新的 R41（" .. ver .. "），可以到 r41.site 下載新版。")
+  end
+  changed("users", name)
+end
+
+local function helloFields(ask)
+  return { "H", R41.VERSION, ask and "?" or "", myClass() }
+end
+
+-- 在公會插件頻道報到並問大家（60 秒內只能一次）。回傳 true，或 false + 還要等幾秒
+function R41.RefreshUsers()
+  local t = now()
+  if t - lastHello < R41.HELLO_GAP then
+    return false, math.ceil(R41.HELLO_GAP - (t - lastHello))
+  end
+  lastHello = t
+  noteUser(me(), R41.VERSION, myClass())
+  sendGuild(helloFields(true))
+  return true
+end
+
+local function onHello(f, sender, fullSender, relay)
+  if sender == me() then return end
+  noteUser(sender, f[2], f[4])
+  if f[3] ~= "?" or relay then return end
+  if helloPending[sender] then return end
+  if helloReplied[sender] and now() - helloReplied[sender] < R41.HELLO_GAP then return end
+  helloPending[sender] = true
+  C_Timer.After(1 + math.random() * 7, function()
+    helloPending[sender] = nil
+    helloReplied[sender] = now()
+    sendWhisper(helloFields(false), fullSender)
+  end)
+end
+
+-- 現在線上、有裝插件的人（含自己）。依名字排序。
+function R41.AddonUsers()
+  local list, seen = {}, {}
+  local haveRoster = next(R41.online) ~= nil
+  local mine = me()
+  local function add(name, u)
+    if seen[name] then return end
+    seen[name] = true
+    local c = (u.c ~= "" and u.c) or R41.rosterClass[name] or ""
+    local cmp = (u.v == "?") and -1 or R41.CompareVersion(u.v, R41.VERSION)
+    list[#list + 1] = { name = name, v = u.v, c = c, me = (name == mine), old = cmp < 0, newer = cmp > 0 }
+  end
+  if mine then add(mine, { v = R41.VERSION, c = myClass() }) end
+  for name, u in pairs(R41.users) do
+    -- 名單說在線上，或是名單更新之後才報到的（剛上線、名單還沒跟上）
+    if not haveRoster or R41.online[name] or (u.t or 0) > (R41.rosterAt or 0) then add(name, u) end
+  end
+  table.sort(list, function(a, b)
+    if a.me ~= b.me then return a.me end
+    return a.name < b.name
+  end)
+  return list
+end
+
+-- 最近幾天出現過、有裝插件的人數（只算這台電腦看過的）
+function R41.RecentUserCount(days)
+  local db = R41.db
+  if not db or not db.users then return 0 end
+  local since, n = now() - (days or 7) * 86400, 0
+  for _, u in pairs(db.users) do if (u.t or 0) >= since then n = n + 1 end end
+  return n
+end
+
+function R41.PruneUsers()
+  local db = R41.db
+  if not db or not db.users then return end
+  local old = now() - 30 * 86400
+  for k, u in pairs(db.users) do if (u.t or 0) < old then db.users[k] = nil end end
+end
+
+---------------------------------------------------------------------------
 -- 收訊
 ---------------------------------------------------------------------------
 local chunks = {}
@@ -751,6 +912,8 @@ local function handle(msg, sender, fullSender, relay)
   local kind = f[1]
   if kind == "Q" then
     onSyncRequest(sender, fullSender, f[2])
+  elseif kind == "H" then
+    onHello(f, sender, fullSender, relay)
   elseif kind == "B" then
     local who = norm(f[2])
     if who then served[who] = now() end
@@ -766,6 +929,11 @@ function R41.OnAddonMessage(prefix, msg, chan, fullSender)
   if type(msg) ~= "string" or type(fullSender) ~= "string" then return end
   local sender = norm(fullSender)
   if chan ~= "GUILD" and chan ~= "WHISPER" then return end
+  if chan == "WHISPER" and msg:match("^" .. R41.PROTO .. "\tH\t") then
+    -- 報到的回覆：公會成員密我的就收（名單還沒載入時先收）
+    if R41.IsMember(sender) or next(R41.rank) == nil then handle(msg, sender, fullSender, true) end
+    return
+  end
   if chan == "WHISPER" then
     -- 密語只收「剛剛認領幫我同步的那個人」送來的資料
     if now() >= syncOpenUntil then return end
@@ -1239,6 +1407,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
       synced = true
       R41.MarkLogin()
       C_Timer.After(10, R41.RequestSync)
+      C_Timer.After(14, function() R41.RefreshUsers() end)
       if isLogin or isReload then
         C_Timer.After(8, function() if R41.ShowLoginPopup then R41.ShowLoginPopup() end end)
       end
@@ -1251,6 +1420,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
     R41.OnWhisper(text, sender)
   elseif event == "GUILD_ROSTER_UPDATE" then
     R41.RefreshRoster()
+    changed("roster")
     R41.RetryPending()
   elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
     local who, fn = ...
