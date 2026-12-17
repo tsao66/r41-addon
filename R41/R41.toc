@@ -1,0 +1,11 @@
+## Interface: 16001, 16002
+## Title: |cfff2b632R41|r 公會助手
+## Title-zhTW: |cfff2b632R41|r 公會助手
+## Notes: 羅斯福路四段一號：需求互助、開團報名、公會資訊板（r41.site）
+## Notes-zhTW: 羅斯福路四段一號：需求互助、開團報名、公會資訊板（r41.site）
+## Author: 羅斯福路四段一號
+## Version: 0.1.0
+## SavedVariables: R41DB
+
+Core.lua
+UI.lua

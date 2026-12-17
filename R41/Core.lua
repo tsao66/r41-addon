@@ -1,0 +1,778 @@
+-- R41 公會助手：核心（資料、傳訊、同步）
+-- 羅斯福路四段一號 · r41.site
+local ADDON_NAME, ns = ...
+ns = ns or {}
+
+local R41 = {}
+ns.R41 = R41
+_G.R41 = R41
+
+---------------------------------------------------------------------------
+-- 設定
+---------------------------------------------------------------------------
+R41.VERSION = "0.1.0"
+R41.PREFIX = "R41"
+R41.PROTO = "1"
+R41.SITE = "r41.site"
+-- 公會階級編號：會長 = 0，數字越大階級越低。小於或等於這個數字的人算幹部，
+-- 可以編輯公告，也可以刪別人的需求、關別人的團。
+R41.OFFICER_MAX_RANK = 2
+R41.CATS = { "任務團", "副本", "求幫忙做東西", "其他" }
+R41.ROLES = { "T", "H", "D" }
+R41.ROLE_NAME = { T = "坦", H = "補", D = "輸出" }
+R41.POST_TTL = 3 * 86400       -- 需求保留 3 天
+R41.RAID_TTL = 2 * 86400       -- 團保留 2 天
+R41.MAX_TITLE = 30
+R41.MAX_BODY = 80
+R41.MAX_NOTICE = 200
+R41.MAX_EVENTS = 200
+
+local SEP = "\t"
+local NL = "\031"          -- 文字裡的換行在傳送時改用這個字元
+local CHUNK = 230          -- 每段訊息內容的位元組數（上限 255）
+
+---------------------------------------------------------------------------
+-- 小工具
+---------------------------------------------------------------------------
+local function now()
+  if GetServerTime then return GetServerTime() end
+  return time()
+end
+R41.Now = now
+
+function R41.Print(msg)
+  local f = DEFAULT_CHAT_FRAME
+  local line = "|cfff2b632[R41]|r " .. tostring(msg)
+  if f and f.AddMessage then f:AddMessage(line) else print(line) end
+end
+
+function R41.Debug(msg)
+  if R41DB and R41DB.debug then R41.Print("|cff888888" .. tostring(msg) .. "|r") end
+end
+
+-- 名字統一成同伺服器不帶伺服器名
+local function norm(name)
+  if not name or name == "" then return nil end
+  if Ambiguate then return Ambiguate(name, "none") end
+  return name
+end
+R41.Norm = norm
+
+local function me()
+  local n = UnitName("player")
+  return n
+end
+R41.Me = me
+
+-- 依 UTF-8 字元數截斷
+local function utf8cut(s, maxChars)
+  if not s then return "" end
+  local out, count, i = {}, 0, 1
+  local len = #s
+  while i <= len do
+    if count >= maxChars then break end
+    local c = s:byte(i)
+    local n = 1
+    if c >= 240 then n = 4 elseif c >= 224 then n = 3 elseif c >= 192 then n = 2 end
+    out[#out + 1] = s:sub(i, i + n - 1)
+    i = i + n
+    count = count + 1
+  end
+  return table.concat(out)
+end
+R41.Cut = utf8cut
+
+-- 清掉會壞掉協定或顯示的字元
+local function clean(s, maxChars, keepNewline)
+  s = tostring(s or "")
+  s = s:gsub("%z", ""):gsub("[\t\031]", " "):gsub("|", "／"):gsub("\r", "")
+  if keepNewline then
+    s = s:gsub("\n\n\n+", "\n\n")
+  else
+    s = s:gsub("\n", " ")
+  end
+  s = s:gsub("^%s+", ""):gsub("%s+$", "")
+  if maxChars then s = utf8cut(s, maxChars) end
+  return s
+end
+R41.Clean = clean
+
+local function enc(s) return (tostring(s or ""):gsub("\n", NL)) end
+local function dec(s) return (tostring(s or ""):gsub(NL, "\n")) end
+
+local function split(s)
+  local t, start = {}, 1
+  while true do
+    local i = s:find(SEP, start, true)
+    if not i then t[#t + 1] = s:sub(start); break end
+    t[#t + 1] = s:sub(start, i - 1)
+    start = i + 1
+  end
+  return t
+end
+
+local function newId()
+  return string.format("%s:%d%03d", me() or "?", now(), math.random(0, 999))
+end
+
+function R41.Ago(t)
+  local d = now() - (t or 0)
+  if d < 60 then return "剛剛" end
+  if d < 3600 then return math.floor(d / 60) .. " 分鐘前" end
+  if d < 86400 then return math.floor(d / 3600) .. " 小時前" end
+  return math.floor(d / 86400) .. " 天前"
+end
+
+---------------------------------------------------------------------------
+-- 資料庫
+---------------------------------------------------------------------------
+local function initDB()
+  R41DB = R41DB or {}
+  local db = R41DB
+  db.posts = db.posts or {}
+  db.raids = db.raids or {}
+  db.notice = db.notice or nil
+  if db.popup == nil then db.popup = true end
+  db.lastPopupDay = db.lastPopupDay or ""
+  db.seenNotice = db.seenNotice or 0
+  R41.db = db
+end
+
+function R41.Prune()
+  local db = R41.db
+  if not db then return end
+  local t = now()
+  for id, p in pairs(db.posts) do
+    if (p.created or 0) + R41.POST_TTL < t then db.posts[id] = nil end
+  end
+  for id, r in pairs(db.raids) do
+    if (r.created or 0) + R41.RAID_TTL < t then db.raids[id] = nil end
+  end
+end
+
+function R41.MaxUpdated()
+  local m = 0
+  local db = R41.db
+  for _, p in pairs(db.posts) do if (p.u or 0) > m then m = p.u end end
+  for _, r in pairs(db.raids) do
+    if (r.u or 0) > m then m = r.u end
+    for _, s in pairs(r.signups or {}) do if (s.u or 0) > m then m = s.u end end
+  end
+  if db.notice and (db.notice.u or 0) > m then m = db.notice.u end
+  return m
+end
+
+---------------------------------------------------------------------------
+-- 公會名單（判斷幹部）
+---------------------------------------------------------------------------
+R41.rank = {}
+local flagCache = {}
+
+function R41.RefreshRoster()
+  if not IsInGuild or not IsInGuild() then return end
+  local n = GetNumGuildMembers and GetNumGuildMembers() or 0
+  if n == 0 then return end
+  local rank = {}
+  for i = 1, n do
+    local name, _, rankIndex = GetGuildRosterInfo(i)
+    if name then rank[norm(name)] = rankIndex end
+  end
+  R41.rank = rank
+  flagCache = {}
+end
+
+function R41.RankOf(name)
+  name = norm(name)
+  if not name then return nil end
+  if name == me() and GetGuildInfo then
+    local _, _, ri = GetGuildInfo("player")
+    if ri then return ri end
+  end
+  return R41.rank[name]
+end
+
+-- 幹部判斷：不寫死人名，照遊戲裡公會階級的權限。
+-- 那個階級有「編輯幹部註記」或「修改公會資訊」權限就算幹部；
+-- 遊戲讀不到權限時，才退回用階級編號（R41.OFFICER_MAX_RANK）。
+local function rankHasOfficerFlags(rankIndex)
+  if rankIndex == 0 then return true end
+  local cached = flagCache[rankIndex]
+  if cached ~= nil then return cached end
+  local getFlags = (C_GuildInfo and C_GuildInfo.GuildControlGetRankFlags) or GuildControlGetRankFlags
+  local result = nil
+  if getFlags then
+    local ok, flags = pcall(getFlags, rankIndex + 1)
+    if ok and type(flags) == "table" and next(flags) ~= nil then
+      result = (flags[12] == true) or (flags[13] == true)
+    end
+  end
+  if result == nil then result = rankIndex <= R41.OFFICER_MAX_RANK end
+  flagCache[rankIndex] = result
+  return result
+end
+
+function R41.IsOfficer(name)
+  name = norm(name) or me()
+  if name == me() then
+    if IsGuildLeader and IsGuildLeader() then return true end
+    local canEdit = (C_GuildInfo and C_GuildInfo.CanEditOfficerNote) or CanEditOfficerNote
+    if canEdit then
+      local ok, v = pcall(canEdit)
+      if ok and v then return true end
+    end
+  end
+  local r = R41.RankOf(name)
+  if r == nil then return false end
+  return rankHasOfficerFlags(r)
+end
+
+function R41.IsMember(name)
+  name = norm(name)
+  if name == me() then return true end
+  return R41.rank[name] ~= nil
+end
+
+---------------------------------------------------------------------------
+-- 傳送佇列（照官方節流：每個前綴 10 則額度，每秒補 1 則）
+---------------------------------------------------------------------------
+local queue = {}
+local tokens = 8
+local pauseUntil = 0
+local lastTick = 0
+
+local function rawSend(msg, chan, target)
+  if C_ChatInfo and C_ChatInfo.SendAddonMessage then
+    return C_ChatInfo.SendAddonMessage(R41.PREFIX, msg, chan, target)
+  elseif SendAddonMessage then
+    return SendAddonMessage(R41.PREFIX, msg, chan, target)
+  end
+  return 9
+end
+
+local function resultOk(res)
+  if res == nil or res == true or res == 0 then return true end
+  if Enum and Enum.SendAddonMessageResult and res == Enum.SendAddonMessageResult.Success then return true end
+  return false
+end
+
+local function enqueue(msg, chan, target)
+  if #msg <= 250 then
+    queue[#queue + 1] = { msg = msg, chan = chan, target = target }
+    return
+  end
+  -- 太長就切段
+  local mid = string.format("%x", math.random(0x1000, 0xffff))
+  local parts = {}
+  local i = 1
+  while i <= #msg do
+    parts[#parts + 1] = msg:sub(i, i + CHUNK - 1)
+    i = i + CHUNK
+  end
+  for k, part in ipairs(parts) do
+    local m = R41.PROTO .. SEP .. "M" .. SEP .. mid .. SEP .. k .. SEP .. #parts .. SEP .. part
+    queue[#queue + 1] = { msg = m, chan = chan, target = target }
+  end
+end
+
+function R41.Pump()
+  local t = GetTime and GetTime() or now()
+  if lastTick > 0 then
+    tokens = math.min(8, tokens + (t - lastTick))
+  end
+  lastTick = t
+  if t < pauseUntil then return end
+  local sentThisTick = 0
+  while queue[1] and sentThisTick < 4 do
+    local e = queue[1]
+    local isGuild = e.chan ~= "WHISPER"
+    if isGuild and tokens < 1 then return end
+    local res = rawSend(e.msg, e.chan, e.target)
+    if resultOk(res) then
+      table.remove(queue, 1)
+      if isGuild then tokens = tokens - 1 end
+      sentThisTick = sentThisTick + 1
+    elseif res == 11 then
+      -- 副本首領戰 / 傳奇+ / PvP 中，暫停一下再試
+      pauseUntil = t + 15
+      R41.Debug("插件訊息被鎖定，15 秒後再送")
+      return
+    elseif res == 3 or res == 8 then
+      tokens = 0
+      pauseUntil = t + 2
+      return
+    else
+      R41.Debug("送不出去，代碼 " .. tostring(res))
+      table.remove(queue, 1)
+    end
+  end
+end
+
+function R41.QueueSize() return #queue end
+
+local function buildMsg(fields)
+  local parts = { R41.PROTO }
+  for i = 1, #fields do parts[#parts + 1] = tostring(fields[i] == nil and "" or fields[i]) end
+  return table.concat(parts, SEP)
+end
+
+local function sendGuild(fields)
+  if not IsInGuild or not IsInGuild() then return end
+  enqueue(buildMsg(fields), "GUILD")
+end
+
+local function sendWhisper(fields, target)
+  enqueue(buildMsg(fields), "WHISPER", target)
+end
+
+---------------------------------------------------------------------------
+-- 物件 <-> 欄位
+---------------------------------------------------------------------------
+local function postFields(p)
+  return { "P", p.id, p.author, p.cat, enc(p.title), enc(p.body), p.created, p.u, p.deleted and 1 or 0 }
+end
+
+local function raidFields(r)
+  return { "R", r.id, r.leader, enc(r.title), enc(r.when), r.need.T, r.need.H, r.need.D,
+           r.created, r.u, r.closed and 1 or 0, enc(r.note) }
+end
+
+local function signupFields(raidId, s)
+  return { "S", raidId, s.name, s.role, s.class or "", s.t, s.u }
+end
+
+local function noticeFields(n)
+  return { "N", n.author, n.u, enc(n.text), enc(n.events) }
+end
+
+---------------------------------------------------------------------------
+-- 合併（後寫的贏）
+---------------------------------------------------------------------------
+R41.listeners = {}
+function R41.OnChange(fn) R41.listeners[#R41.listeners + 1] = fn end
+local function changed(kind)
+  for _, fn in ipairs(R41.listeners) do pcall(fn, kind) end
+end
+R41.Changed = changed
+
+local pending = {}   -- 等公會名單載入後再判斷的訊息
+
+local function applyPost(f, sender, relay)
+  local id, author = f[2], norm(f[3])
+  if not id or id == "" or not author then return end
+  local u = tonumber(f[8]) or 0
+  local deleted = f[9] == "1"
+  if not relay and sender ~= author then
+    -- 不是本人：只有幹部可以刪
+    if not (deleted and R41.IsOfficer(sender)) then
+      if R41.RankOf(sender) == nil then pending[#pending + 1] = { f, sender, relay, "P" } end
+      return
+    end
+  end
+  local cat = clean(f[4], 10)
+  local ok = false
+  for _, c in ipairs(R41.CATS) do if c == cat then ok = true end end
+  if not ok then cat = "其他" end
+  local old = R41.db.posts[id]
+  if old and (old.u or 0) >= u then return end
+  local created = tonumber(f[7]) or u
+  if created + R41.POST_TTL < now() then return end
+  R41.db.posts[id] = {
+    id = id, author = author, cat = cat,
+    title = clean(dec(f[5]), R41.MAX_TITLE),
+    body = clean(dec(f[6]), R41.MAX_BODY),
+    created = created, u = u, deleted = deleted or nil,
+  }
+  changed("posts")
+end
+
+local function applyRaid(f, sender, relay)
+  local id, leader = f[2], norm(f[3])
+  if not id or id == "" or not leader then return end
+  local u = tonumber(f[10]) or 0
+  if not relay and sender ~= leader and not R41.IsOfficer(sender) then
+    if R41.RankOf(sender) == nil then pending[#pending + 1] = { f, sender, relay, "R" } end
+    return
+  end
+  local old = R41.db.raids[id]
+  if old and (old.u or 0) >= u then return end
+  local created = tonumber(f[9]) or u
+  if created + R41.RAID_TTL < now() then return end
+  local function n(x, max) x = math.floor(tonumber(x) or 0); if x < 0 then x = 0 end; if x > max then x = max end; return x end
+  R41.db.raids[id] = {
+    id = id, leader = leader,
+    title = clean(dec(f[4]), R41.MAX_TITLE),
+    when = clean(dec(f[5]), 20),
+    need = { T = n(f[6], 10), H = n(f[7], 15), D = n(f[8], 35) },
+    created = created, u = u, closed = (f[11] == "1") or nil,
+    note = clean(dec(f[12]), R41.MAX_BODY),
+    signups = old and old.signups or {},
+  }
+  changed("raids")
+end
+
+local function applySignup(f, sender, relay)
+  local raidId, name, role = f[2], norm(f[3]), f[4]
+  local r = R41.db.raids[raidId]
+  if not name then return end
+  if not r then
+    -- 團還沒收到，先記著
+    pending[#pending + 1] = { f, sender, relay, "S", tries = 0 }
+    return
+  end
+  if role ~= "T" and role ~= "H" and role ~= "D" and role ~= "X" then return end
+  if not relay and sender ~= name and sender ~= r.leader and not R41.IsOfficer(sender) then return end
+  local u = tonumber(f[7]) or 0
+  r.signups = r.signups or {}
+  local old = r.signups[name]
+  if old and (old.u or 0) >= u then return end
+  r.signups[name] = { name = name, role = role, class = clean(f[5], 20), t = tonumber(f[6]) or u, u = u }
+  changed("raids")
+  if r.leader == me() and role ~= "X" and (not old or old.role ~= role) then
+    R41.Print(string.format("%s 報名了你的團「%s」：%s", name, r.title, R41.ROLE_NAME[role]))
+    local full = R41.IsFull(r)
+    if full then
+      R41.Print("|cff00ff00「" .. r.title .. "」人數到齊了！|r 打開 /r41 按「邀請」就能組人。")
+      if PlaySound and SOUNDKIT and SOUNDKIT.READY_CHECK then pcall(PlaySound, SOUNDKIT.READY_CHECK) end
+    end
+  end
+end
+
+local function applyNotice(f, sender, relay)
+  local author = norm(f[2])
+  if not author then return end
+  if not relay and sender ~= author then return end
+  if not R41.IsOfficer(author) then
+    if R41.RankOf(author) == nil then pending[#pending + 1] = { f, sender, relay, "N" } end
+    return
+  end
+  local u = tonumber(f[3]) or 0
+  local old = R41.db.notice
+  if old and (old.u or 0) >= u then return end
+  R41.db.notice = {
+    author = author, u = u,
+    text = clean(dec(f[4]), R41.MAX_NOTICE, true),
+    events = clean(dec(f[5]), R41.MAX_EVENTS, true),
+  }
+  changed("notice")
+end
+
+local appliers = { P = applyPost, R = applyRaid, S = applySignup, N = applyNotice }
+
+function R41.RetryPending()
+  if #pending == 0 then return end
+  local list = pending
+  pending = {}
+  for _, e in ipairs(list) do
+    e.tries = (e.tries or 0) + 1
+    if e.tries <= 3 then
+      local before = #pending
+      appliers[e[4]](e[1], e[2], e[3])
+      -- 再失敗就留著，最多試 3 次
+      if #pending > before then pending[#pending].tries = e.tries end
+    end
+  end
+end
+
+---------------------------------------------------------------------------
+-- 同步：上線時問一次，線上的一個人用密語回傳
+---------------------------------------------------------------------------
+local served = {}     -- 誰已經被別人回應過
+local syncFrom = nil  -- 第一個認領幫我同步的人
+local syncOpenUntil = 0
+local scheduled = {}
+
+local function sendAllSince(target, since)
+  local db = R41.db
+  local count = 0
+  if db.notice and (db.notice.u or 0) > since then
+    sendWhisper(noticeFields(db.notice), target); count = count + 1
+  end
+  for _, p in pairs(db.posts) do
+    if (p.u or 0) > since then sendWhisper(postFields(p), target); count = count + 1 end
+  end
+  for _, r in pairs(db.raids) do
+    local any = (r.u or 0) > since
+    for _, s in pairs(r.signups or {}) do if (s.u or 0) > since then any = true end end
+    if any then
+      sendWhisper(raidFields(r), target); count = count + 1
+      for _, s in pairs(r.signups or {}) do sendWhisper(signupFields(r.id, s), target); count = count + 1 end
+    end
+  end
+  R41.Debug("回傳 " .. count .. " 筆給 " .. target)
+end
+
+local function onSyncRequest(sender, fullSender, since)
+  if sender == me() then return end
+  since = tonumber(since) or 0
+  if R41.MaxUpdated() <= since then return end
+  if scheduled[sender] then return end
+  scheduled[sender] = true
+  local delay = 1 + math.random() * 5
+  C_Timer.After(delay, function()
+    scheduled[sender] = nil
+    if served[sender] and served[sender] > now() - 30 then return end
+    served[sender] = now()
+    sendGuild({ "B", sender })
+    sendAllSince(fullSender, since)
+  end)
+end
+
+function R41.RequestSync()
+  if not IsInGuild or not IsInGuild() then return end
+  local since = R41.MaxUpdated() - 3600
+  local floor = now() - R41.POST_TTL
+  if since < floor then since = floor end
+  if since < 0 then since = 0 end
+  syncFrom = nil
+  syncOpenUntil = now() + 90
+  sendGuild({ "Q", since })
+  R41.Debug("要求同步，從 " .. since)
+end
+
+---------------------------------------------------------------------------
+-- 收訊
+---------------------------------------------------------------------------
+local chunks = {}
+
+local function handle(msg, sender, fullSender, relay)
+  local f = split(msg)
+  if f[1] ~= R41.PROTO then return end
+  table.remove(f, 1)
+  local kind = f[1]
+  if kind == "Q" then
+    onSyncRequest(sender, fullSender, f[2])
+  elseif kind == "B" then
+    local who = norm(f[2])
+    if who then served[who] = now() end
+    if who == me() and not syncFrom and now() < syncOpenUntil then syncFrom = sender end
+  elseif appliers[kind] then
+    appliers[kind](f, sender, relay)
+  end
+end
+
+function R41.OnAddonMessage(prefix, msg, chan, fullSender)
+  if prefix ~= R41.PREFIX then return end
+  if issecretvalue and (issecretvalue(msg) or issecretvalue(fullSender) or issecretvalue(chan)) then return end
+  if type(msg) ~= "string" or type(fullSender) ~= "string" then return end
+  local sender = norm(fullSender)
+  if chan ~= "GUILD" and chan ~= "WHISPER" then return end
+  if chan == "WHISPER" then
+    -- 密語只收「剛剛認領幫我同步的那個人」送來的資料
+    if now() >= syncOpenUntil then return end
+    if not syncFrom and R41.IsMember(sender) then syncFrom = sender end
+    if syncFrom ~= sender then return end
+  end
+  local relay = (chan == "WHISPER")
+  -- 分段訊息
+  local mid, idx, total, part = msg:match("^" .. R41.PROTO .. "\tM\t(%x+)\t(%d+)\t(%d+)\t(.*)$")
+  if mid then
+    idx, total = tonumber(idx), tonumber(total)
+    if total > 20 then return end
+    local key = sender .. ":" .. mid
+    local c = chunks[key]
+    if not c then c = { n = 0, total = total, parts = {}, t = now() }; chunks[key] = c end
+    if not c.parts[idx] then c.parts[idx] = part; c.n = c.n + 1 end
+    if c.n == c.total then
+      chunks[key] = nil
+      handle(table.concat(c.parts), sender, fullSender, relay)
+    end
+    return
+  end
+  handle(msg, sender, fullSender, relay)
+end
+
+---------------------------------------------------------------------------
+-- 自己的操作
+---------------------------------------------------------------------------
+function R41.CreatePost(cat, title, body)
+  title = clean(title, R41.MAX_TITLE)
+  if title == "" then return false, "請填標題" end
+  local t = now()
+  local p = { id = newId(), author = me(), cat = cat or "其他", title = title,
+              body = clean(body, R41.MAX_BODY), created = t, u = t }
+  R41.db.posts[p.id] = p
+  sendGuild(postFields(p))
+  changed("posts")
+  return true
+end
+
+function R41.DeletePost(id)
+  local p = R41.db.posts[id]
+  if not p then return end
+  if p.author ~= me() and not R41.IsOfficer() then return false, "只有發文的人或幹部可以刪" end
+  p.deleted = true
+  p.u = math.max(now(), (p.u or 0) + 1)
+  sendGuild(postFields(p))
+  changed("posts")
+  return true
+end
+
+function R41.CreateRaid(title, when, nT, nH, nD, note)
+  title = clean(title, R41.MAX_TITLE)
+  if title == "" then return false, "請填團名" end
+  nT, nH, nD = tonumber(nT) or 0, tonumber(nH) or 0, tonumber(nD) or 0
+  if nT + nH + nD < 2 then return false, "人數太少" end
+  if nT + nH + nD > 40 then return false, "最多 40 人" end
+  local t = now()
+  local r = { id = newId(), leader = me(), title = title, when = clean(when, 20),
+              need = { T = nT, H = nH, D = nD }, created = t, u = t,
+              note = clean(note, R41.MAX_BODY), signups = {} }
+  R41.db.raids[r.id] = r
+  sendGuild(raidFields(r))
+  changed("raids")
+  return true
+end
+
+function R41.CloseRaid(id)
+  local r = R41.db.raids[id]
+  if not r then return end
+  if r.leader ~= me() and not R41.IsOfficer() then return false, "只有團長或幹部可以關團" end
+  r.closed = true
+  r.u = math.max(now(), (r.u or 0) + 1)
+  sendGuild(raidFields(r))
+  changed("raids")
+  return true
+end
+
+function R41.SetSignup(raidId, name, role)
+  local r = R41.db.raids[raidId]
+  if not r then return end
+  name = norm(name) or me()
+  if name ~= me() and r.leader ~= me() and not R41.IsOfficer() then return false, "沒有權限" end
+  if r.closed and role ~= "X" then return false, "這團已經關了" end
+  r.signups = r.signups or {}
+  local old = r.signups[name]
+  local t = now()
+  local class = ""
+  if name == me() then
+    local _, cls = UnitClass("player")
+    class = cls or ""
+  elseif old then
+    class = old.class or ""
+  end
+  local s = { name = name, role = role, class = class,
+              t = (old and old.role == role and old.t) or t,
+              u = math.max(t, old and (old.u or 0) + 1 or 0) }
+  r.signups[name] = s
+  sendGuild(signupFields(raidId, s))
+  changed("raids")
+  return true
+end
+
+function R41.SetNotice(text, events)
+  if not R41.IsOfficer() then return false, "只有幹部可以改公告" end
+  local t = now()
+  local n = { author = me(), u = math.max(t, R41.db.notice and (R41.db.notice.u or 0) + 1 or 0),
+              text = clean(text, R41.MAX_NOTICE, true), events = clean(events, R41.MAX_EVENTS, true) }
+  R41.db.notice = n
+  sendGuild(noticeFields(n))
+  changed("notice")
+  return true
+end
+
+-- 依報名先後排出正取與候補
+function R41.Roster(r)
+  local byRole = { T = {}, H = {}, D = {} }
+  for _, s in pairs(r.signups or {}) do
+    if byRole[s.role] then table.insert(byRole[s.role], s) end
+  end
+  local result = {}
+  for _, role in ipairs(R41.ROLES) do
+    local list = byRole[role]
+    table.sort(list, function(a, b) if a.t == b.t then return a.name < b.name end return a.t < b.t end)
+    local need = r.need[role] or 0
+    local main, wait = {}, {}
+    for i, s in ipairs(list) do
+      if i <= need then main[#main + 1] = s else wait[#wait + 1] = s end
+    end
+    result[role] = { main = main, wait = wait, need = need }
+  end
+  return result
+end
+
+function R41.IsFull(r)
+  local ro = R41.Roster(r)
+  for _, role in ipairs(R41.ROLES) do
+    if #ro[role].main < ro[role].need then return false end
+  end
+  return true
+end
+
+-- 邀請正取的人（要按鈕觸發）
+R41.pendingRaidConvert = false
+function R41.InviteRoster(raidId)
+  local r = R41.db.raids[raidId]
+  if not r then return end
+  local ro = R41.Roster(r)
+  local names = {}
+  for _, role in ipairs(R41.ROLES) do
+    for _, s in ipairs(ro[role].main) do
+      if s.name ~= me() then names[#names + 1] = s.name end
+    end
+  end
+  if #names == 0 then R41.Print("還沒有人可以邀請"); return end
+  if #names + 1 > 5 then R41.pendingRaidConvert = true end
+  local invite = (C_PartyInfo and C_PartyInfo.InviteUnit) or InviteUnit
+  for _, n in ipairs(names) do
+    if UnitInParty and UnitInParty(n) then
+      -- 已在隊伍
+    else
+      invite(n)
+    end
+  end
+  R41.Print("已送出 " .. #names .. " 個邀請。超過 5 人時，第一個人進隊後會自動轉成團隊。")
+end
+
+---------------------------------------------------------------------------
+-- 事件
+---------------------------------------------------------------------------
+local ev = CreateFrame("Frame")
+R41.eventFrame = ev
+ev:RegisterEvent("ADDON_LOADED")
+ev:RegisterEvent("PLAYER_ENTERING_WORLD")
+ev:RegisterEvent("CHAT_MSG_ADDON")
+ev:RegisterEvent("GUILD_ROSTER_UPDATE")
+ev:RegisterEvent("GROUP_ROSTER_UPDATE")
+
+local synced = false
+
+ev:SetScript("OnEvent", function(self, event, ...)
+  if event == "ADDON_LOADED" then
+    local name = ...
+    if name ~= ADDON_NAME then return end
+    initDB()
+    R41.Prune()
+    if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
+      C_ChatInfo.RegisterAddonMessagePrefix(R41.PREFIX)
+    elseif RegisterAddonMessagePrefix then
+      RegisterAddonMessagePrefix(R41.PREFIX)
+    end
+    C_Timer.NewTicker(0.25, R41.Pump)
+    C_Timer.NewTicker(300, function() R41.Prune(); changed("prune") end)
+  elseif event == "PLAYER_ENTERING_WORLD" then
+    local isLogin, isReload = ...
+    if C_GuildInfo and C_GuildInfo.GuildRoster then C_GuildInfo.GuildRoster()
+    elseif GuildRoster then GuildRoster() end
+    if not synced then
+      synced = true
+      C_Timer.After(10, R41.RequestSync)
+      if isLogin or isReload then
+        C_Timer.After(8, function() if R41.ShowLoginPopup then R41.ShowLoginPopup() end end)
+      end
+    end
+  elseif event == "CHAT_MSG_ADDON" then
+    local prefix, msg, chan, sender = ...
+    R41.OnAddonMessage(prefix, msg, chan, sender)
+  elseif event == "GUILD_ROSTER_UPDATE" then
+    R41.RefreshRoster()
+    R41.RetryPending()
+  elseif event == "GROUP_ROSTER_UPDATE" then
+    if R41.pendingRaidConvert and not IsInRaid() and GetNumGroupMembers() >= 2 then
+      R41.pendingRaidConvert = false
+      local convert = (C_PartyInfo and C_PartyInfo.ConvertToRaid) or ConvertToRaid
+      if convert then pcall(convert) end
+    end
+  end
+end)
+
+ns.R41 = R41

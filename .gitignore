@@ -1,0 +1,4 @@
+# 打包好的 zip 不進版本控制（放 GitHub Release 或 r41.site）
+*.zip
+.DS_Store
+Thumbs.db
