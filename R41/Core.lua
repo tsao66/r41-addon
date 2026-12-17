@@ -10,7 +10,7 @@ _G.R41 = R41
 ---------------------------------------------------------------------------
 -- 設定
 ---------------------------------------------------------------------------
-R41.VERSION = "0.3.0"
+R41.VERSION = "0.4.0"
 R41.PREFIX = "R41"
 R41.PROTO = "1"
 R41.SITE = "r41.site"
@@ -42,6 +42,29 @@ R41.DEFAULT_RULES = {
   "副天賦想要的裝備，請先在隊伍頻道問，沒人主天賦需求再拿。",
   "材料、圖紙、世界掉落的綠藍裝全部貪婪。有疑問先喊，不要先按，謝謝！",
   "紫色裝綁大家全部按「需求」，骰到的人先保管。當場 10G 起標，出價最高的隊友拿走，金幣全隊平分；沒人出價就歸骰到的人。",
+}
+
+-- 音效：都用遊戲內建的聲音（SOUNDKIT 名稱，找不到就用編號），不附音效檔。
+-- kits 照順序試，第一個存在的就用。on = 預設開或關。
+R41.SOUNDS = {
+  { key = "remind15", name = "開打前 15 分鐘", desc = "鬧鐘聲", on = true,
+    kits = { "ALARM_CLOCK_WARNING_2", 12867, "RAID_WARNING", 8959 } },
+  { key = "remind5", name = "開打前 5 分鐘", desc = "急促鬧鐘聲", on = true,
+    kits = { "ALARM_CLOCK_WARNING_3", 12889, "RAID_WARNING", 8959 } },
+  { key = "start", name = "開打時間到", desc = "團隊警告聲", on = true,
+    kits = { "RAID_WARNING", 8959 } },
+  { key = "promoted", name = "你從候補補上正取", desc = "史詩戰利品提示聲", on = true,
+    kits = { "UI_EPICLOOT_TOAST", 31578, "READY_CHECK", 8960 } },
+  { key = "signup", name = "有人報名你的團（團長）", desc = "組隊邀請聲", on = true,
+    kits = { "IG_PLAYER_INVITE", 880 } },
+  { key = "full", name = "你的團人數到齊（團長）", desc = "就位確認聲", on = true,
+    kits = { "READY_CHECK", 8960 } },
+  { key = "newraid", name = "有人開新團", desc = "好友上線提示聲", on = true,
+    kits = { "UI_BNET_TOAST", 18019, "TELL_MESSAGE", 3081 } },
+  { key = "newpost", name = "有人發新需求", desc = "密語聲", on = false,
+    kits = { "TELL_MESSAGE", 3081 } },
+  { key = "notice", name = "公會公告更新", desc = "升級聲", on = true,
+    kits = { "LEVELUPSOUND", 888, "READY_CHECK", 8960 } },
 }
 
 local SEP = "\t"
@@ -185,6 +208,12 @@ local function initDB()
     db.loot.lines = {}
     for i, l in ipairs(R41.DEFAULT_RULES) do db.loot.lines[i] = l end
   end
+  -- 音效開關
+  db.sound = db.sound or {}
+  if db.sound.on == nil then db.sound.on = true end
+  for _, d in ipairs(R41.SOUNDS) do
+    if db.sound[d.key] == nil then db.sound[d.key] = d.on end
+  end
   -- DKP（先預留資料位置，計分規則等會長決定後再做）
   db.dkp = db.dkp or { points = {}, log = {}, u = 0 }
   db.minimapAngle = db.minimapAngle or 200
@@ -227,6 +256,79 @@ function R41.MaxUpdated()
   end
   if db.notice and (db.notice.u or 0) > m then m = db.notice.u end
   return m
+end
+
+---------------------------------------------------------------------------
+-- 音效
+---------------------------------------------------------------------------
+local soundDef = {}
+for _, d in ipairs(R41.SOUNDS) do soundDef[d.key] = d end
+local lastAny, lastByKey, loginAt, loginPlayed = 0, {}, nil, false
+local queuedSound           -- 戰鬥中錯過的提醒，脫戰後補響一次
+R41.soundLog = {}           -- 測試用：實際響過的聲音
+
+local function kitOf(d)
+  for _, k in ipairs(d.kits) do
+    if type(k) == "number" then return k end
+    if SOUNDKIT and SOUNDKIT[k] then return SOUNDKIT[k] end
+  end
+end
+
+local function rawPlay(key)
+  local d = soundDef[key]
+  local kit = d and kitOf(d)
+  if not kit or not PlaySound then return false end
+  local ok, will = pcall(PlaySound, kit, "Master")
+  R41.soundLog[#R41.soundLog + 1] = key
+  return ok and will ~= false
+end
+
+local function busy()
+  if InCombatLockdown and InCombatLockdown() then return true end
+  if IsEncounterInProgress then
+    local ok, v = pcall(IsEncounterInProgress)
+    if ok and v == true then return true end
+  end
+  return false
+end
+
+-- 試聽（設定頁按鈕用）：不管開關和限制
+function R41.PreviewSound(key) return rawPlay(key) end
+
+-- 照設定播放：總開關、各自開關、戰鬥中不響、2 秒內只響一個、同一種 10 秒內不重複、
+-- 登入後 30 秒內（同步的時候）最多響一次
+function R41.PlaySfx(key)
+  local db = R41.db
+  if not db or not db.sound or not db.sound.on or not db.sound[key] then return false end
+  if not soundDef[key] then return false end
+  local t = GetTime and GetTime() or now()
+  if busy() then
+    if key == "remind15" or key == "remind5" or key == "start" or key == "promoted" then
+      queuedSound = { key = key, at = t }
+    end
+    return false
+  end
+  if t - lastAny < 2 then return false end
+  if lastByKey[key] and t - lastByKey[key] < 10 then return false end
+  if loginAt and t - loginAt < 30 then
+    if loginPlayed then return false end
+    loginPlayed = true
+  end
+  lastAny, lastByKey[key] = t, t
+  return rawPlay(key)
+end
+
+function R41.OnCombatEnd()
+  local q = queuedSound
+  queuedSound = nil
+  if not q then return end
+  local t = GetTime and GetTime() or now()
+  if t - q.at <= 120 then R41.PlaySfx(q.key) end
+end
+
+function R41.MarkLogin()
+  loginAt = GetTime and GetTime() or now()
+  loginPlayed = false
 end
 
 ---------------------------------------------------------------------------
@@ -517,6 +619,7 @@ local function applySignup(f, sender, relay)
   r.signups = r.signups or {}
   local old = r.signups[name]
   if old and (old.u or 0) >= u then return end
+  local wasMain = R41.InMainSlot and R41.InMainSlot(r, me())
   local st = f[8]
   if st ~= "Y" and st ~= "M" and st ~= "L" then st = "Y" end
   r.signups[name] = { name = name, role = role, class = clean(f[5], 20), t = tonumber(f[6]) or u, u = u, st = st }
@@ -526,12 +629,25 @@ local function applySignup(f, sender, relay)
     local full = R41.IsFull(r)
     if full then
       R41.Print("|cff00ff00「" .. r.title .. "」人數到齊了！|r 打開 /r41 按「邀請」就能組人。")
-      if PlaySound and SOUNDKIT and SOUNDKIT.READY_CHECK then pcall(PlaySound, SOUNDKIT.READY_CHECK) end
+      if not relay then R41.PlaySfx("full") end
+    elseif not relay then
+      R41.PlaySfx("signup")
     end
+  end
+  if wasMain == false and name ~= me() and R41.InMainSlot(r, me()) and not r.closed then
+    R41.Print("|cff00ff00你在「" .. r.title .. "」從候補補上正取了！|r")
+    if not relay then R41.PlaySfx("promoted") end
   end
 end
 
+local applyNoticeInner
 local function applyNotice(f, sender, relay)
+  local before = R41.db.notice and R41.db.notice.u or 0
+  applyNoticeInner(f, sender, relay)
+  local n = R41.db.notice
+  if not relay and n and (n.u or 0) > before and n.author ~= me() then R41.PlaySfx("notice") end
+end
+applyNoticeInner = function(f, sender, relay)
   local author = norm(f[2])
   if not author then return end
   if not relay and sender ~= author then return end
@@ -831,6 +947,17 @@ end
 ---------------------------------------------------------------------------
 -- 團前提醒
 ---------------------------------------------------------------------------
+-- 這個人現在是不是正取：true 正取、false 候補、nil 沒報名
+function R41.InMainSlot(r, name)
+  local s = r.signups and r.signups[name]
+  if not s or s.role == "X" then return nil end
+  local ro = R41.Roster(r)
+  local slot = ro[s.role]
+  if not slot then return nil end
+  for _, m in ipairs(slot.main) do if m.name == name then return true end end
+  return false
+end
+
 function R41.MySignup(r)
   local s = r.signups and r.signups[me()]
   if s and s.role ~= "X" then return s end
@@ -841,24 +968,34 @@ function R41.CheckReminders()
   if not db then return end
   db.reminded = db.reminded or {}
   local t = now()
+  local bestStage = 0      -- 同時有好幾團要提醒時，只響最急的那一聲
   for id, r in pairs(db.raids) do
-    if r.start and not r.closed and not db.reminded[id] and (r.leader == me() or R41.MySignup(r)) then
+    local done = db.reminded[id]
+    if done == true then done = 1 end
+    done = tonumber(done) or 0
+    if r.start and not r.closed and done < 3 and (r.leader == me() or R41.MySignup(r)) then
       local left = r.start - t
-      if left <= R41.REMIND_BEFORE and left > -600 then
-        db.reminded[id] = true
-        local mins = math.max(0, math.floor(left / 60))
+      -- 三段：15 分鐘前、5 分鐘前、開打時間到；跳過的段落只響最新那一段
+      local stage = 0
+      if left <= 0 and left > -600 then stage = 3
+      elseif left > 0 and left <= 300 then stage = 2
+      elseif left > 300 and left <= R41.REMIND_BEFORE then stage = 1 end
+      if stage > done then
+        db.reminded[id] = stage
+        local mins = math.max(0, math.ceil(left / 60))
         local msg = string.format("「%s」%s開打（%s）", r.title,
-          mins > 0 and (mins .. " 分鐘後") or "現在", R41.FormatTime(r.start))
+          (stage < 3 and mins > 0) and (mins .. " 分鐘後") or "現在", R41.FormatTime(r.start))
         R41.Print("|cffff8000" .. msg .. "|r")
         if RaidNotice_AddMessage and RaidWarningFrame and ChatTypeInfo then
           pcall(RaidNotice_AddMessage, RaidWarningFrame, "R41：" .. msg, ChatTypeInfo["RAID_WARNING"])
         end
-        if PlaySound and SOUNDKIT and SOUNDKIT.RAID_WARNING then pcall(PlaySound, SOUNDKIT.RAID_WARNING) end
+        if stage > bestStage then bestStage = stage end
         changed("remind", r)
       end
     end
   end
   for id in pairs(db.reminded) do if not db.raids[id] then db.reminded[id] = nil end end
+  if bestStage > 0 then R41.PlaySfx(bestStage == 1 and "remind15" or bestStage == 2 and "remind5" or "start") end
 end
 
 function R41.RaidWhen(r)
@@ -1074,6 +1211,7 @@ ev:RegisterEvent("GUILD_ROSTER_UPDATE")
 ev:RegisterEvent("GROUP_ROSTER_UPDATE")
 ev:RegisterEvent("CHAT_MSG_WHISPER")
 ev:RegisterEvent("PARTY_LEADER_CHANGED")
+ev:RegisterEvent("PLAYER_REGEN_ENABLED")
 ev:RegisterEvent("ADDON_ACTION_BLOCKED")
 ev:RegisterEvent("ADDON_ACTION_FORBIDDEN")
 
@@ -1099,6 +1237,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
     elseif GuildRoster then GuildRoster() end
     if not synced then
       synced = true
+      R41.MarkLogin()
       C_Timer.After(10, R41.RequestSync)
       if isLogin or isReload then
         C_Timer.After(8, function() if R41.ShowLoginPopup then R41.ShowLoginPopup() end end)
@@ -1119,6 +1258,8 @@ ev:SetScript("OnEvent", function(self, event, ...)
       R41.Debug(event .. " " .. tostring(fn))
       if type(fn) == "string" and fn:find("SendChatMessage", 1, true) then R41.lootBlocked = true end
     end
+  elseif event == "PLAYER_REGEN_ENABLED" then
+    R41.OnCombatEnd()
   elseif event == "PARTY_LEADER_CHANGED" then
     R41.OnGroupChanged()
   elseif event == "GROUP_ROSTER_UPDATE" then

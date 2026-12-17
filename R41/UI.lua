@@ -586,6 +586,44 @@ do
   local ver = Label(p, GREY .. "R41 v" .. R41.VERSION .. "|r", "GameFontHighlightSmall")
   ver:SetPoint("BOTTOMRIGHT", -4, 6)
 
+  -- 音效設定
+  local soundBtn = Button(p, "音效設定", 100, 24)
+  soundBtn:SetPoint("BOTTOMLEFT", 362, 0)
+  local sf = Overlay(p)
+  local st = Label(sf, GOLD .. "音效設定|r " .. GREY .. "（都是遊戲內建的聲音，按「試聽」聽聽看）|r", "GameFontNormalLarge")
+  st:SetPoint("TOPLEFT", 16, -14)
+  local master = Button(sf, "", 160, 24)
+  master:SetPoint("TOPLEFT", 16, -42)
+  local sn = Label(sf, GREY .. "戰鬥中、首領戰不響（開打提醒會等脫戰補響）；上線同步時最多響一聲。|r", "GameFontHighlightSmall")
+  sn:SetPoint("LEFT", master, "RIGHT", 10, 0)
+  local rows = {}
+  for i, d in ipairs(R41.SOUNDS) do
+    local y = -76 - (i - 1) * 30
+    local name = Label(sf, d.name, "GameFontHighlight")
+    name:SetPoint("TOPLEFT", 20, y - 4)
+    local desc = Label(sf, GREY .. d.desc .. "|r", "GameFontHighlightSmall")
+    desc:SetPoint("TOPLEFT", 230, y - 6)
+    local tog = Button(sf, "", 60, 22)
+    tog:SetPoint("TOPLEFT", 380, y)
+    tog:SetScript("OnClick", function() R41.db.sound[d.key] = not R41.db.sound[d.key]; sf:Fill() end)
+    local play = Button(sf, "試聽", 60, 22)
+    play:SetPoint("TOPLEFT", 446, y)
+    play:SetScript("OnClick", function() R41.PreviewSound(d.key) end)
+    rows[i] = { key = d.key, tog = tog }
+  end
+  local close = Button(sf, "關閉", 90, 24)
+  close:SetPoint("BOTTOMRIGHT", -14, 12)
+  close:SetScript("OnClick", function() sf:Hide() end)
+  master:SetScript("OnClick", function() R41.db.sound.on = not R41.db.sound.on; sf:Fill() end)
+  function sf:Fill()
+    master:SetText("全部音效：" .. (R41.db.sound.on and (GREEN .. "開|r") or (RED .. "關|r")))
+    for _, r in ipairs(rows) do
+      r.tog:SetText(R41.db.sound[r.key] and (GREEN .. "開|r") or "關")
+    end
+  end
+  soundBtn:SetScript("OnClick", function() sf:Fill(); sf:Show() end)
+  R41.OpenSoundSettings = function() main:Show(); ShowPanel("info"); sf:Fill(); sf:Show() end
+
   -- 第二排開關
   local alertBtn = Button(p, "", 150, 24)
   alertBtn:SetPoint("BOTTOMLEFT", 0, 30)
@@ -784,6 +822,10 @@ function R41.ShowLoginPopup(force)
     if R41.db.lastPopupDay == today and not newNotice then return end
     R41.db.lastPopupDay = today
   end
+  local n = R41.db.notice
+  if not force and n and (n.u or 0) > (R41.db.seenNotice or 0) and n.author ~= R41.Me() then
+    R41.PlaySfx("notice")
+  end
   if R41.db.notice then R41.db.seenNotice = R41.db.notice.u or 0 end
   pop:Fill()
   pop:Show()
@@ -819,7 +861,7 @@ R41.OnChange(function(kind, item)
   else
     R41.Print(GOLD .. "新開團|r " .. (item.title or "") .. " " .. R41.RaidWhen(item) .. GREY .. " — 團長 " .. (item.leader or "") .. "，/r41 raid 報名|r")
   end
-  if PlaySound and SOUNDKIT and SOUNDKIT.TELL_MESSAGE then pcall(PlaySound, SOUNDKIT.TELL_MESSAGE) end
+  R41.PlaySfx(kind)
   if R41.UpdateMinimap then R41.UpdateMinimap() end
 end)
 
@@ -974,6 +1016,11 @@ SlashCmdList["R41"] = function(msg)
     R41.Print("登入跳公告：" .. (R41.db.popup and "開" or "關"))
   elseif msg == "loot" or msg == "rules" or msg == "規則" then
     R41.PostLootRules(true)
+  elseif msg == "sound" or msg == "音效" then
+    R41.OpenSoundSettings()
+  elseif msg == "mute" or msg == "靜音" then
+    R41.db.sound.on = not R41.db.sound.on
+    R41.Print("R41 音效：" .. (R41.db.sound.on and "開" or "關"))
   elseif msg == "dkp" then
     main:Show(); ShowPanel("dkp")
   elseif msg == "alert" or msg == "提示" then
@@ -992,6 +1039,6 @@ SlashCmdList["R41"] = function(msg)
       .. "，角色全名 " .. R41.FullName(R41.Me()) .. (R41.IsSuperAdmin() and "（最高權限）" or ""))
   else
     R41.Print("/r41 打開視窗 · post 需求互助 · raid 開團報名 · info 公告 · 規則 發分裝規則 · sync 同步")
-    R41.Print("開關：popup 登入跳窗 · alert 新需求提示 · inv 密語自動邀請 · minimap 小地圖按鈕 · debug 除錯")
+    R41.Print("開關：popup 登入跳窗 · alert 新需求提示 · inv 密語自動邀請 · minimap 小地圖按鈕 · sound 音效設定 · mute 靜音 · debug 除錯")
   end
 end
