@@ -10,25 +10,39 @@ _G.R41 = R41
 ---------------------------------------------------------------------------
 -- 設定
 ---------------------------------------------------------------------------
-R41.VERSION = "0.2.0"
+R41.VERSION = "0.3.0"
 R41.PREFIX = "R41"
 R41.PROTO = "1"
 R41.SITE = "r41.site"
 -- 公會階級編號：會長 = 0，數字越大階級越低。小於或等於這個數字的人算幹部，
 -- 可以編輯公告，也可以刪別人的需求、關別人的團。
 R41.OFFICER_MAX_RANK = 2
--- 寫死的最高權限角色（角色名-伺服器名，不管公會階級都算幹部）
--- 官網英雄榜顯示「天地 無用」= 伺服器「天地」的角色「無用」
-R41.SUPER_ADMINS = { "無用-天地" }
+-- 寫死的最高權限角色（不管公會階級都算幹部）。
+-- 永恆的角色名是「主名 次名」兩段（公會名單、插件訊息的寄件人都是這樣，中間半形空白），
+-- 比對時不管空白，也不管後面有沒有「-伺服器」。
+R41.SUPER_ADMINS = { "天地 無用" }
 R41.CATS = { "任務團", "副本", "求幫忙做東西", "其他" }
 R41.ROLES = { "T", "H", "D" }
 R41.ROLE_NAME = { T = "坦", H = "補", D = "輸出" }
 R41.POST_TTL = 3 * 86400       -- 需求保留 3 天
-R41.RAID_TTL = 2 * 86400       -- 團保留 2 天
+R41.RAID_TTL = 2 * 86400       -- 沒設時間的團保留 2 天
+R41.RAID_AFTER = 86400         -- 有設時間的團，開打後再保留 1 天
+R41.REMIND_BEFORE = 15 * 60    -- 開打前 15 分鐘提醒
+R41.STATUS = { "Y", "M", "L" }
+R41.STATUS_NAME = { Y = "會來", M = "可能", L = "晚到" }
+R41.WEEKDAY = { "日", "一", "二", "三", "四", "五", "六" }
 R41.MAX_TITLE = 30
 R41.MAX_BODY = 80
 R41.MAX_NOTICE = 200
 R41.MAX_EVENTS = 200
+R41.MAX_RULE_LINE = 120        -- 分裝規則每行最多幾個字（傳出去每行還會再限 250 位元組）
+R41.MAX_RULE_LINES = 5
+R41.DEFAULT_RULES = {
+  "【分裝規則】主天賦用得到、而且比身上好的才按「需求」，其他一律「貪婪」。",
+  "副天賦想要的裝備，請先在隊伍頻道問，沒人主天賦需求再拿。",
+  "材料、圖紙、世界掉落的綠藍裝全部貪婪。有疑問先喊，不要先按，謝謝！",
+  "紫色裝綁大家全部按「需求」，骰到的人先保管。當場 10G 起標，出價最高的隊友拿走，金幣全隊平分；沒人出價就歸骰到的人。",
+}
 
 local SEP = "\t"
 local NL = "\031"          -- 文字裡的換行在傳送時改用這個字元
@@ -53,16 +67,40 @@ function R41.Debug(msg)
   if R41DB and R41DB.debug then R41.Print("|cff888888" .. tostring(msg) .. "|r") end
 end
 
--- 名字統一成同伺服器不帶伺服器名
+local function myRealm()
+  local r = GetNormalizedRealmName and GetNormalizedRealmName()
+  if (not r or r == "") and GetRealmName then r = GetRealmName() end
+  if type(r) ~= "string" then return "" end
+  return (r:gsub("%s", ""))
+end
+R41.MyRealm = myRealm
+
+-- 名字統一成「主名 次名」：去掉後面的「-伺服器」、前後空白，中間多個空白算一個
 local function norm(name)
-  if not name or name == "" then return nil end
-  if Ambiguate then return Ambiguate(name, "none") end
-  return name
+  if type(name) ~= "string" or name == "" then return nil end
+  if issecretvalue and issecretvalue(name) then return nil end
+  local n = name:gsub("^%s+", ""):gsub("%s+$", "")
+  n = n:gsub("%-[^%s%-]*$", ""):gsub("%s+$", ""):gsub("%s+", " ")
+  if n == "" then return nil end
+  return n
 end
 R41.Norm = norm
 
+-- UnitName 的兩個回傳值 → 「主名 次名」（永恆把次名放在原本伺服器名的位置；是自己伺服器名才不接）
+function R41.JoinName(name, second)
+  if type(name) ~= "string" or name == "" then return nil end
+  if type(second) == "string" and second ~= "" and not name:find(" ", 1, true)
+     and second:gsub("%s", "") ~= myRealm() then
+    name = name .. " " .. second
+  end
+  return norm(name)
+end
+
+local myName
 local function me()
-  local n = UnitName("player")
+  if myName then return myName end
+  local n = R41.JoinName(UnitName("player"))
+  if n and n ~= UNKNOWNOBJECT and n ~= "Unknown" then myName = n end
   return n
 end
 R41.Me = me
@@ -136,9 +174,35 @@ local function initDB()
   db.raids = db.raids or {}
   db.notice = db.notice or nil
   if db.popup == nil then db.popup = true end
+  if db.alert == nil then db.alert = true end           -- 新需求、新團提示
+  if db.autoInvite == nil then db.autoInvite = true end -- 密語 inv 自動邀請
+  if db.minimap == nil then db.minimap = true end
+  -- 分裝規則（預設關：只有自己打開的人當隊長才會說）
+  db.loot = db.loot or {}
+  if db.loot.on == nil then db.loot.on = false end
+  if db.loot.inRaid == nil then db.loot.inRaid = false end
+  if type(db.loot.lines) ~= "table" then
+    db.loot.lines = {}
+    for i, l in ipairs(R41.DEFAULT_RULES) do db.loot.lines[i] = l end
+  end
+  -- DKP（先預留資料位置，計分規則等會長決定後再做）
+  db.dkp = db.dkp or { points = {}, log = {}, u = 0 }
+  db.minimapAngle = db.minimapAngle or 200
+  db.reminded = db.reminded or {}
   db.lastPopupDay = db.lastPopupDay or ""
   db.seenNotice = db.seenNotice or 0
   R41.db = db
+end
+
+function R41.RaidExpiry(r)
+  if r.start and r.start > 0 then return r.start + R41.RAID_AFTER end
+  return (r.created or 0) + R41.RAID_TTL
+end
+
+function R41.FormatTime(ts)
+  if not ts or ts <= 0 then return "" end
+  local d = date("*t", ts)
+  return string.format("%d/%d（%s）%02d:%02d", d.month, d.day, R41.WEEKDAY[d.wday], d.hour, d.min)
 end
 
 function R41.Prune()
@@ -149,7 +213,7 @@ function R41.Prune()
     if (p.created or 0) + R41.POST_TTL < t then db.posts[id] = nil end
   end
   for id, r in pairs(db.raids) do
-    if (r.created or 0) + R41.RAID_TTL < t then db.raids[id] = nil end
+    if R41.RaidExpiry(r) < t then db.raids[id] = nil end
   end
 end
 
@@ -214,24 +278,21 @@ local function rankHasOfficerFlags(rankIndex)
   return result
 end
 
-local function myRealm()
-  local r = GetNormalizedRealmName and GetNormalizedRealmName()
-  if (not r or r == "") and GetRealmName then r = GetRealmName() end
-  return (r or ""):gsub("%s", "")
+-- 顯示用的全名（「主名 次名」）
+function R41.FullName(name)
+  return norm(name) or ""
 end
 
--- 補上伺服器名、去掉空白，變成「角色-伺服器」
-function R41.FullName(name)
-  name = (name or ""):gsub("%s", "")
-  if name == "" then return "" end
-  if not name:find("-", 1, true) then name = name .. "-" .. myRealm() end
-  return name
+-- 比對用：拿掉所有空白
+local function squash(name)
+  return ((norm(name) or ""):gsub("%s", ""))
 end
 
 function R41.IsSuperAdmin(name)
-  local full = R41.FullName(norm(name) or me())
+  local full = squash(name or me())
+  if full == "" then return false end
   for _, a in ipairs(R41.SUPER_ADMINS) do
-    if full == a:gsub("%s", "") then return true end
+    if full == squash(a) then return true end
   end
   return false
 end
@@ -359,11 +420,11 @@ end
 
 local function raidFields(r)
   return { "R", r.id, r.leader, enc(r.title), enc(r.when), r.need.T, r.need.H, r.need.D,
-           r.created, r.u, r.closed and 1 or 0, enc(r.note) }
+           r.created, r.u, r.closed and 1 or 0, enc(r.note), r.start or 0 }
 end
 
 local function signupFields(raidId, s)
-  return { "S", raidId, s.name, s.role, s.class or "", s.t, s.u }
+  return { "S", raidId, s.name, s.role, s.class or "", s.t, s.u, s.st or "Y" }
 end
 
 local function noticeFields(n)
@@ -375,8 +436,8 @@ end
 ---------------------------------------------------------------------------
 R41.listeners = {}
 function R41.OnChange(fn) R41.listeners[#R41.listeners + 1] = fn end
-local function changed(kind)
-  for _, fn in ipairs(R41.listeners) do pcall(fn, kind) end
+local function changed(kind, data)
+  for _, fn in ipairs(R41.listeners) do pcall(fn, kind, data) end
 end
 R41.Changed = changed
 
@@ -409,6 +470,7 @@ local function applyPost(f, sender, relay)
     created = created, u = u, deleted = deleted or nil,
   }
   changed("posts")
+  if not old and not relay and not deleted and author ~= me() then changed("newpost", R41.db.posts[id]) end
 end
 
 local function applyRaid(f, sender, relay)
@@ -422,7 +484,9 @@ local function applyRaid(f, sender, relay)
   local old = R41.db.raids[id]
   if old and (old.u or 0) >= u then return end
   local created = tonumber(f[9]) or u
-  if created + R41.RAID_TTL < now() then return end
+  local start = tonumber(f[13]) or 0
+  if start < 0 or start > now() + 10 * 86400 then start = 0 end
+  if R41.RaidExpiry({ created = created, start = start }) < now() then return end
   local function n(x, max) x = math.floor(tonumber(x) or 0); if x < 0 then x = 0 end; if x > max then x = max end; return x end
   R41.db.raids[id] = {
     id = id, leader = leader,
@@ -431,9 +495,11 @@ local function applyRaid(f, sender, relay)
     need = { T = n(f[6], 10), H = n(f[7], 15), D = n(f[8], 35) },
     created = created, u = u, closed = (f[11] == "1") or nil,
     note = clean(dec(f[12]), R41.MAX_BODY),
+    start = (start > 0) and start or nil,
     signups = old and old.signups or {},
   }
   changed("raids")
+  if not old and not relay and leader ~= me() then changed("newraid", R41.db.raids[id]) end
 end
 
 local function applySignup(f, sender, relay)
@@ -451,10 +517,12 @@ local function applySignup(f, sender, relay)
   r.signups = r.signups or {}
   local old = r.signups[name]
   if old and (old.u or 0) >= u then return end
-  r.signups[name] = { name = name, role = role, class = clean(f[5], 20), t = tonumber(f[6]) or u, u = u }
+  local st = f[8]
+  if st ~= "Y" and st ~= "M" and st ~= "L" then st = "Y" end
+  r.signups[name] = { name = name, role = role, class = clean(f[5], 20), t = tonumber(f[6]) or u, u = u, st = st }
   changed("raids")
-  if r.leader == me() and role ~= "X" and (not old or old.role ~= role) then
-    R41.Print(string.format("%s 報名了你的團「%s」：%s", name, r.title, R41.ROLE_NAME[role]))
+  if r.leader == me() and role ~= "X" and (not old or old.role ~= role or old.st ~= st) then
+    R41.Print(string.format("%s 報名了你的團「%s」：%s（%s）", name, r.title, R41.ROLE_NAME[role], R41.STATUS_NAME[st]))
     local full = R41.IsFull(r)
     if full then
       R41.Print("|cff00ff00「" .. r.title .. "」人數到齊了！|r 打開 /r41 按「邀請」就能組人。")
@@ -633,14 +701,18 @@ function R41.DeletePost(id)
   return true
 end
 
-function R41.CreateRaid(title, when, nT, nH, nD, note)
+function R41.CreateRaid(title, start, nT, nH, nD, note)
   title = clean(title, R41.MAX_TITLE)
   if title == "" then return false, "請填團名" end
+  start = math.floor(tonumber(start) or 0)
+  if start <= 0 then return false, "請選開團時間" end
+  if start < now() - 300 then return false, "開團時間已經過了" end
+  if start > now() + 8 * 86400 then return false, "只能開 7 天內的團" end
   nT, nH, nD = tonumber(nT) or 0, tonumber(nH) or 0, tonumber(nD) or 0
   if nT + nH + nD < 2 then return false, "人數太少" end
   if nT + nH + nD > 40 then return false, "最多 40 人" end
   local t = now()
-  local r = { id = newId(), leader = me(), title = title, when = clean(when, 20),
+  local r = { id = newId(), leader = me(), title = title, when = R41.FormatTime(start), start = start,
               need = { T = nT, H = nH, D = nD }, created = t, u = t,
               note = clean(note, R41.MAX_BODY), signups = {} }
   R41.db.raids[r.id] = r
@@ -660,7 +732,7 @@ function R41.CloseRaid(id)
   return true
 end
 
-function R41.SetSignup(raidId, name, role)
+function R41.SetSignup(raidId, name, role, st)
   local r = R41.db.raids[raidId]
   if not r then return end
   name = norm(name) or me()
@@ -676,7 +748,8 @@ function R41.SetSignup(raidId, name, role)
   elseif old then
     class = old.class or ""
   end
-  local s = { name = name, role = role, class = class,
+  if st ~= "Y" and st ~= "M" and st ~= "L" then st = (old and old.st) or "Y" end
+  local s = { name = name, role = role, class = class, st = st,
               t = (old and old.role == role and old.t) or t,
               u = math.max(t, old and (old.u or 0) + 1 or 0) }
   r.signups[name] = s
@@ -705,7 +778,13 @@ function R41.Roster(r)
   local result = {}
   for _, role in ipairs(R41.ROLES) do
     local list = byRole[role]
-    table.sort(list, function(a, b) if a.t == b.t then return a.name < b.name end return a.t < b.t end)
+    -- 「會來」「晚到」先排，「可能」排後面；同一種照報名先後
+    local function w(s) return (s.st == "M") and 1 or 0 end
+    table.sort(list, function(a, b)
+      if w(a) ~= w(b) then return w(a) < w(b) end
+      if a.t == b.t then return a.name < b.name end
+      return a.t < b.t
+    end)
     local need = r.need[role] or 0
     local main, wait = {}, {}
     for i, s in ipairs(list) do
@@ -737,7 +816,7 @@ function R41.InviteRoster(raidId)
     end
   end
   if #names == 0 then R41.Print("還沒有人可以邀請"); return end
-  if #names + 1 > 5 then R41.pendingRaidConvert = true end
+  if #names + 1 > 5 and not (IsInRaid and IsInRaid()) then R41.pendingRaidConvert = true end
   local invite = (C_PartyInfo and C_PartyInfo.InviteUnit) or InviteUnit
   for _, n in ipairs(names) do
     if UnitInParty and UnitInParty(n) then
@@ -750,6 +829,240 @@ function R41.InviteRoster(raidId)
 end
 
 ---------------------------------------------------------------------------
+-- 團前提醒
+---------------------------------------------------------------------------
+function R41.MySignup(r)
+  local s = r.signups and r.signups[me()]
+  if s and s.role ~= "X" then return s end
+end
+
+function R41.CheckReminders()
+  local db = R41.db
+  if not db then return end
+  db.reminded = db.reminded or {}
+  local t = now()
+  for id, r in pairs(db.raids) do
+    if r.start and not r.closed and not db.reminded[id] and (r.leader == me() or R41.MySignup(r)) then
+      local left = r.start - t
+      if left <= R41.REMIND_BEFORE and left > -600 then
+        db.reminded[id] = true
+        local mins = math.max(0, math.floor(left / 60))
+        local msg = string.format("「%s」%s開打（%s）", r.title,
+          mins > 0 and (mins .. " 分鐘後") or "現在", R41.FormatTime(r.start))
+        R41.Print("|cffff8000" .. msg .. "|r")
+        if RaidNotice_AddMessage and RaidWarningFrame and ChatTypeInfo then
+          pcall(RaidNotice_AddMessage, RaidWarningFrame, "R41：" .. msg, ChatTypeInfo["RAID_WARNING"])
+        end
+        if PlaySound and SOUNDKIT and SOUNDKIT.RAID_WARNING then pcall(PlaySound, SOUNDKIT.RAID_WARNING) end
+        changed("remind", r)
+      end
+    end
+  end
+  for id in pairs(db.reminded) do if not db.raids[id] then db.reminded[id] = nil end end
+end
+
+function R41.RaidWhen(r)
+  if r and r.start then return R41.FormatTime(r.start) end
+  return (r and r.when) or ""
+end
+
+---------------------------------------------------------------------------
+-- 密語 inv 自動邀請
+---------------------------------------------------------------------------
+R41.INV_WORDS = { ["inv"] = true, ["邀"] = true, ["邀請"] = true, ["+1"] = true }
+
+function R41.OnWhisper(text, fullSender)
+  if issecretvalue and (issecretvalue(text) or issecretvalue(fullSender)) then return end
+  if type(text) ~= "string" or type(fullSender) ~= "string" then return end
+  if not R41.db or R41.db.autoInvite == false then return end
+  local word = text:lower():gsub("^%s+", ""):gsub("%s+$", "")
+  if not R41.INV_WORDS[word] then return end
+  local sender = norm(fullSender)
+  local t = now()
+  -- 找我當團長、還開著、而且對方有報名的團（以開打時間最近的為準）
+  local best
+  for _, r in pairs(R41.db.raids) do
+    if r.leader == me() and not r.closed then
+      local s = r.signups and r.signups[sender]
+      if s and s.role ~= "X" then
+        local dist = math.abs((r.start or r.created or t) - t)
+        if not best or dist < best.dist then best = { r = r, dist = dist } end
+      end
+    end
+  end
+  if not best then
+    local mine = false
+    for _, r in pairs(R41.db.raids) do if r.leader == me() and not r.closed then mine = true end end
+    if mine then R41.Print(sender .. " 密你「" .. word .. "」，但沒有報名你的團，沒有自動邀請。") end
+    return false
+  end
+  if UnitInParty and UnitInParty(sender) then return false end
+  local invite = (C_PartyInfo and C_PartyInfo.InviteUnit) or InviteUnit
+  if not invite then return false end
+  local signed = 0
+  for _, s in pairs(best.r.signups) do if s.role ~= "X" then signed = signed + 1 end end
+  if signed + 1 > 5 and not (IsInRaid and IsInRaid()) then R41.pendingRaidConvert = true end
+  local ok = pcall(invite, sender)
+  if not ok then R41.Print("遊戲擋下了自動邀請 " .. sender .. "，請手動邀請。"); return false end
+  R41.Print("已自動邀請 " .. sender .. "（「" .. best.r.title .. "」報名者）")
+  return true
+end
+
+---------------------------------------------------------------------------
+-- 分裝規則：當隊長、有人進隊時，在隊伍頻道說一次
+---------------------------------------------------------------------------
+-- 依位元組截斷（不切壞中文字），聊天訊息每行最多 255 位元組
+local function bytecut(s, maxBytes)
+  if #s <= maxBytes then return s end
+  local i = maxBytes
+  while i > 0 do
+    local c = s:byte(i + 1)
+    if not c or c < 0x80 or c >= 0xC0 then break end
+    i = i - 1
+  end
+  return s:sub(1, i)
+end
+
+function R41.LootLines()
+  local out = {}
+  local lines = (R41.db and R41.db.loot and R41.db.loot.lines) or {}
+  for _, l in ipairs(lines) do
+    l = tostring(l):gsub("|", "／"):gsub("[%c]", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    if l ~= "" then out[#out + 1] = bytecut(l, 250) end
+    if #out >= R41.MAX_RULE_LINES then break end
+  end
+  return out
+end
+
+function R41.SetLootLines(text)
+  local lines = {}
+  for l in (tostring(text or "") .. "\n"):gmatch("([^\n]*)\n") do
+    l = l:gsub("^%s+", ""):gsub("%s+$", "")
+    if l ~= "" then lines[#lines + 1] = utf8cut(l, R41.MAX_RULE_LINE) end
+    if #lines >= R41.MAX_RULE_LINES then break end
+  end
+  R41.db.loot.lines = lines
+  return true
+end
+
+function R41.ResetLootLines()
+  local lines = {}
+  for i, l in ipairs(R41.DEFAULT_RULES) do lines[i] = l end
+  R41.db.loot.lines = lines
+end
+
+-- 隊伍頻道：一般隊伍 PARTY、團隊 RAID、隨機隊伍 INSTANCE_CHAT
+local function groupChannel()
+  local home = LE_PARTY_CATEGORY_HOME
+  local inst = LE_PARTY_CATEGORY_INSTANCE
+  if IsInRaid and IsInRaid() then
+    if inst and not IsInRaid(home) then return "INSTANCE_CHAT" end
+    return "RAID"
+  end
+  if IsInGroup and IsInGroup() then
+    if inst and home and not IsInGroup(home) then return "INSTANCE_CHAT" end
+    return "PARTY"
+  end
+  return nil
+end
+
+-- 現在不能說話的原因（戰鬥中、聊天被鎖），可以說回傳 nil
+local function cantTalk()
+  if InCombatLockdown and InCombatLockdown() then return "戰鬥中" end
+  if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown then
+    local ok, on = pcall(C_ChatInfo.InChatMessagingLockdown)
+    if ok and on == true then return "首領戰／聊天限制中" end
+  end
+  return nil
+end
+
+R41.lootBlocked = false
+
+-- 把規則說到隊伍頻道。manual = 玩家自己按按鈕或打指令
+function R41.PostLootRules(manual)
+  local chan = groupChannel()
+  if not chan then
+    if manual then R41.Print("你不在隊伍裡，沒有發出分裝規則。") end
+    return false, "not_in_group"
+  end
+  local why = cantTalk()
+  if why then
+    if manual then R41.Print("現在" .. why .. "，等一下再發。") end
+    return false, "busy"
+  end
+  local lines = R41.LootLines()
+  if #lines == 0 then
+    if manual then R41.Print("分裝規則是空的，先到「分裝規則」分頁寫好。") end
+    return false, "empty"
+  end
+  local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+  if not send then return false, "no_api" end
+  R41.lootBlocked = false
+  local okAll = true
+  for i, l in ipairs(lines) do
+    local function say()
+      local ok = pcall(send, l, chan)
+      if not ok then okAll = false end
+      if (not ok or R41.lootBlocked) and i == #lines then
+        R41.Print("遊戲沒讓插件自己發話。請按「分裝規則」分頁的「發到隊伍」，或打 /r41 規則。")
+      end
+    end
+    -- 第一行馬上說（按按鈕時還算是玩家的點擊），後面每行隔 0.4 秒，避免洗頻
+    if i == 1 then say() else C_Timer.After((i - 1) * 0.4, say) end
+  end
+  return okAll
+end
+
+-- 自動：自己當隊長、隊伍裡有別人時，同一個隊伍只說一次
+local lootState = { posted = false, waiting = false, tries = 0 }
+R41.lootState = lootState
+
+local function lootEligible()
+  local db = R41.db
+  if not db or not db.loot or not db.loot.on then return false end
+  if not (IsInGroup and IsInGroup()) then return false end
+  if not (UnitIsGroupLeader and UnitIsGroupLeader("player")) then return false end
+  if (GetNumGroupMembers and GetNumGroupMembers() or 0) < 2 then return false end
+  if IsInRaid and IsInRaid() and not db.loot.inRaid then return false end
+  return true
+end
+
+local function lootTry()
+  lootState.waiting = false
+  if lootState.posted or not lootEligible() then return end
+  if cantTalk() then
+    lootState.tries = lootState.tries + 1
+    if lootState.tries <= 30 then          -- 每 10 秒再試，最多 5 分鐘
+      lootState.waiting = true
+      C_Timer.After(10, lootTry)
+    end
+    return
+  end
+  lootState.posted = true
+  R41.PostLootRules(false)
+end
+
+function R41.OnGroupChanged()
+  if not (IsInGroup and IsInGroup()) then
+    lootState.posted = false            -- 隊伍散了，下次組隊再說一次
+    lootState.tries = 0
+    return
+  end
+  if lootState.posted or lootState.waiting then return end
+  if not lootEligible() then return end
+  -- 等 3 秒，讓同時進來的人一起看到，只說一次
+  lootState.waiting = true
+  C_Timer.After(3, lootTry)
+end
+
+---------------------------------------------------------------------------
+-- DKP（預留）：資料放在 R41DB.dkp，同步訊息類型保留 "K"（加減分）和 "KL"（紀錄）。
+-- 怎麼加分、怎麼扣分、要不要衰減、誰能改，等會長決定後再寫。
+---------------------------------------------------------------------------
+R41.DKP_RESERVED = { "K", "KL" }
+function R41.DKPReady() return false end
+
+---------------------------------------------------------------------------
 -- 事件
 ---------------------------------------------------------------------------
 local ev = CreateFrame("Frame")
@@ -759,6 +1072,10 @@ ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 ev:RegisterEvent("CHAT_MSG_ADDON")
 ev:RegisterEvent("GUILD_ROSTER_UPDATE")
 ev:RegisterEvent("GROUP_ROSTER_UPDATE")
+ev:RegisterEvent("CHAT_MSG_WHISPER")
+ev:RegisterEvent("PARTY_LEADER_CHANGED")
+ev:RegisterEvent("ADDON_ACTION_BLOCKED")
+ev:RegisterEvent("ADDON_ACTION_FORBIDDEN")
 
 local synced = false
 
@@ -775,6 +1092,7 @@ ev:SetScript("OnEvent", function(self, event, ...)
     end
     C_Timer.NewTicker(0.25, R41.Pump)
     C_Timer.NewTicker(300, function() R41.Prune(); changed("prune") end)
+    C_Timer.NewTicker(20, R41.CheckReminders)
   elseif event == "PLAYER_ENTERING_WORLD" then
     local isLogin, isReload = ...
     if C_GuildInfo and C_GuildInfo.GuildRoster then C_GuildInfo.GuildRoster()
@@ -789,10 +1107,22 @@ ev:SetScript("OnEvent", function(self, event, ...)
   elseif event == "CHAT_MSG_ADDON" then
     local prefix, msg, chan, sender = ...
     R41.OnAddonMessage(prefix, msg, chan, sender)
+  elseif event == "CHAT_MSG_WHISPER" then
+    local text, sender = ...
+    R41.OnWhisper(text, sender)
   elseif event == "GUILD_ROSTER_UPDATE" then
     R41.RefreshRoster()
     R41.RetryPending()
+  elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+    local who, fn = ...
+    if who == ADDON_NAME then
+      R41.Debug(event .. " " .. tostring(fn))
+      if type(fn) == "string" and fn:find("SendChatMessage", 1, true) then R41.lootBlocked = true end
+    end
+  elseif event == "PARTY_LEADER_CHANGED" then
+    R41.OnGroupChanged()
   elseif event == "GROUP_ROSTER_UPDATE" then
+    R41.OnGroupChanged()
     if R41.pendingRaidConvert and not IsInRaid() and GetNumGroupMembers() >= 2 then
       R41.pendingRaidConvert = false
       local convert = (C_PartyInfo and C_PartyInfo.ConvertToRaid) or ConvertToRaid

@@ -216,10 +216,11 @@ local function ShowPanel(key)
 end
 R41.ShowPanel = ShowPanel
 
-local tabDefs = { { "posts", "需求互助" }, { "raids", "開團報名" }, { "info", "公會資訊" } }
+local tabDefs = { { "posts", "需求互助" }, { "raids", "開團報名" }, { "info", "公會資訊" },
+                  { "loot", "分裝規則" }, { "dkp", "DKP" } }
 for i, d in ipairs(tabDefs) do
-  local t = Button(main, d[2], 110, 24)
-  t:SetPoint("TOPLEFT", 14 + (i - 1) * 114, -30)
+  local t = Button(main, d[2], 104, 24)
+  t:SetPoint("TOPLEFT", 14 + (i - 1) * 108, -30)
   t:SetScript("OnClick", function() ShowPanel(d[1]) end)
   tabs[d[1]] = t
 end
@@ -330,7 +331,7 @@ end
 ---------------------------------------------------------------------------
 do
   local p = NewPanel("raids")
-  local head = Label(p, "團長開團，大家選坦、補或輸出報名；人數照報名先後自動排正取和候補。", "GameFontHighlightSmall")
+  local head = Label(p, "選坦、補或輸出報名，再按狀態鍵切換會來／可能／晚到。「可能」排在後面。已報名的人密團長 inv 會自動邀。", "GameFontHighlightSmall")
   head:SetPoint("TOPLEFT", 0, -4)
   head:SetPoint("RIGHT", p, "RIGHT", -90, 0)
   local newBtn = Button(p, "開團", 80, 22)
@@ -346,23 +347,58 @@ do
   ft:SetPoint("TOPLEFT", 16, -14)
   local l1 = Label(form, "團名（例如：黑石塔上層、熔火之心）")
   l1:SetPoint("TOPLEFT", 16, -46)
-  local tIn = Input(form, 320, R41.MAX_TITLE)
+  local tIn = Input(form, 500, R41.MAX_TITLE)
   tIn:SetPoint("TOPLEFT", 22, -64)
-  local l2 = Label(form, "時間（例如：今晚 21:00）")
-  l2:SetPoint("TOPLEFT", 360, -46)
-  local wIn = Input(form, 170, 20)
-  wIn:SetPoint("TOPLEFT", 366, -64)
+
+  -- 開打時間：日期用左右鍵選（今天起 7 天內），時、分自己填
+  local l2 = Label(form, "開打時間（24 小時制，開打前 15 分鐘會提醒報名的人）")
+  l2:SetPoint("TOPLEFT", 16, -96)
+  local dayOffset = 0
+  local prevDay = Button(form, "<", 26, 22)
+  prevDay:SetPoint("TOPLEFT", 16, -114)
+  local dayText = Label(form, "", "GameFontHighlight")
+  dayText:SetPoint("LEFT", prevDay, "RIGHT", 6, 0)
+  dayText:SetWidth(120)
+  dayText:SetJustifyH("CENTER")
+  local nextDay = Button(form, ">", 26, 22)
+  nextDay:SetPoint("LEFT", dayText, "RIGHT", 6, 0)
+  local hourIn = Input(form, 30, 2)
+  hourIn:SetNumeric(true)
+  hourIn:SetPoint("LEFT", nextDay, "RIGHT", 18, 0)
+  local colon = Label(form, "：", "GameFontHighlight")
+  colon:SetPoint("LEFT", hourIn, "RIGHT", 2, 0)
+  local minIn = Input(form, 30, 2)
+  minIn:SetNumeric(true)
+  minIn:SetPoint("LEFT", colon, "RIGHT", 6, 0)
+  local function dayTable()
+    return date("*t", time() + dayOffset * 86400)
+  end
+  local function showDay()
+    local d = dayTable()
+    local label = (dayOffset == 0 and "今天 " or (dayOffset == 1 and "明天 " or ""))
+    dayText:SetText(label .. d.month .. "/" .. d.day .. "（" .. R41.WEEKDAY[d.wday] .. "）")
+    if dayOffset <= 0 then prevDay:Disable() else prevDay:Enable() end
+    if dayOffset >= 7 then nextDay:Disable() else nextDay:Enable() end
+  end
+  prevDay:SetScript("OnClick", function() dayOffset = math.max(0, dayOffset - 1); showDay() end)
+  nextDay:SetScript("OnClick", function() dayOffset = math.min(7, dayOffset + 1); showDay() end)
+  local function startTime()
+    local h, m = tonumber(hourIn:GetText()), tonumber(minIn:GetText() ~= "" and minIn:GetText() or "0")
+    if not h or h > 23 or not m or m > 59 then return nil end
+    local d = dayTable()
+    return time({ year = d.year, month = d.month, day = d.day, hour = h, min = m, sec = 0 })
+  end
 
   local l3 = Label(form, "人數")
-  l3:SetPoint("TOPLEFT", 16, -100)
+  l3:SetPoint("TOPLEFT", 16, -150)
   local nIn = {}
   local nx = 60
   for _, role in ipairs(R41.ROLES) do
     local lb = Label(form, R41.ROLE_NAME[role])
-    lb:SetPoint("TOPLEFT", nx, -100)
+    lb:SetPoint("TOPLEFT", nx, -150)
     local e = Input(form, 36, 2)
     e:SetNumeric(true)
-    e:SetPoint("TOPLEFT", nx + 34, -96)
+    e:SetPoint("TOPLEFT", nx + 34, -146)
     nIn[role] = e
     nx = nx + 90
   end
@@ -371,22 +407,24 @@ do
   local px = 16
   for _, ps in ipairs(presets) do
     local b = Button(form, ps[1], 60, 20)
-    b:SetPoint("TOPLEFT", px, -128)
+    b:SetPoint("TOPLEFT", px, -176)
     b:SetScript("OnClick", function() setN(ps[2], ps[3], ps[4]) end)
     px = px + 64
   end
   local l4 = Label(form, "備註（最多 " .. R41.MAX_BODY .. " 字，例如裝備要求、集合地點）")
-  l4:SetPoint("TOPLEFT", 16, -164)
-  local noteIn = MultiInput(form, 520, 70, R41.MAX_BODY)
-  noteIn:SetPoint("TOPLEFT", 18, -184)
+  l4:SetPoint("TOPLEFT", 16, -208)
+  local noteIn = MultiInput(form, 520, 56, R41.MAX_BODY)
+  noteIn:SetPoint("TOPLEFT", 18, -228)
   local send = Button(form, "開團", 90, 24)
   send:SetPoint("BOTTOMRIGHT", -110, 16)
   local cancel = Button(form, "取消", 90, 24)
   cancel:SetPoint("BOTTOMRIGHT", -14, 16)
   cancel:SetScript("OnClick", function() form:Hide() end)
   send:SetScript("OnClick", function()
-    if Warn(R41.CreateRaid(tIn:GetText(), wIn:GetText(), nIn.T:GetText(), nIn.H:GetText(), nIn.D:GetText(), noteIn.edit:GetText())) then
-      tIn:SetText(""); wIn:SetText(""); noteIn.edit:SetText("")
+    local start = startTime()
+    if not start then R41.Print(RED .. "請填開打的時和分，例如 21 和 00|r"); return end
+    if Warn(R41.CreateRaid(tIn:GetText(), start, nIn.T:GetText(), nIn.H:GetText(), nIn.D:GetText(), noteIn.edit:GetText())) then
+      tIn:SetText(""); noteIn.edit:SetText("")
       form:Hide()
       R41.Print("已開團，公會裡有裝插件的人都看得到。")
     end
@@ -394,6 +432,9 @@ do
   newBtn:SetScript("OnClick", function()
     if not IsInGuild() then R41.Print("要先加入公會才能開團"); return end
     setN(2, 4, 14)
+    dayOffset = 0
+    hourIn:SetText("21"); minIn:SetText("00")
+    showDay()
     form:Show()
     tIn:SetFocus()
   end)
@@ -423,15 +464,16 @@ do
   local function fillDetail()
     local r = detailId and R41.db.raids[detailId]
     if not r then detail:Hide(); return end
-    dt:SetText(GOLD .. r.title .. "|r  " .. GREY .. (r.when ~= "" and r.when or "") .. " · 團長 " .. r.leader .. "|r")
+    dt:SetText(GOLD .. r.title .. "|r  " .. GREY .. R41.RaidWhen(r) .. " · 團長 " .. r.leader .. "|r")
     local ro = R41.Roster(r)
     local lines = {}
     if r.note and r.note ~= "" then lines[#lines + 1] = GREY .. "備註：|r" .. r.note; lines[#lines + 1] = " " end
     for _, role in ipairs(R41.ROLES) do
       local x = ro[role]
       lines[#lines + 1] = GOLD .. R41.ROLE_NAME[role] .. "|r  " .. #x.main .. " / " .. x.need
-      for _, s in ipairs(x.main) do lines[#lines + 1] = "   " .. ClassColored(s.name, s.class) end
-      for _, s in ipairs(x.wait) do lines[#lines + 1] = "   " .. GREY .. "候補 |r" .. ClassColored(s.name, s.class) end
+      local function tag(s) return (s.st and s.st ~= "Y") and (GREY .. "（" .. R41.STATUS_NAME[s.st] .. "）|r") or "" end
+      for _, s in ipairs(x.main) do lines[#lines + 1] = "   " .. ClassColored(s.name, s.class) .. tag(s) end
+      for _, s in ipairs(x.wait) do lines[#lines + 1] = "   " .. GREY .. "候補 |r" .. ClassColored(s.name, s.class) .. tag(s) end
       lines[#lines + 1] = " "
     end
     dtext:SetText(table.concat(lines, "\n"))
@@ -441,9 +483,10 @@ do
   dinvite:SetScript("OnClick", function() if detailId then R41.InviteRoster(detailId) end end)
 
   local function myRole(r)
-    local s = r.signups and r.signups[R41.Me()]
-    if s and s.role ~= "X" then return s.role end
+    local s = R41.MySignup(r)
+    if s then return s.role, s.st or "Y" end
   end
+  local nextStatus = { Y = "M", M = "L", L = "Y" }
 
   local function render(sf, row, r)
     local ro = R41.Roster(r)
@@ -454,16 +497,17 @@ do
       counts[#counts + 1] = R41.ROLE_NAME[role] .. " " .. c .. #x.main .. "/" .. x.need .. (c ~= "" and "|r" or "")
         .. (#x.wait > 0 and (GREY .. "+" .. #x.wait .. "|r") or "")
     end
-    local mine = myRole(r)
+    local mine, myst = myRole(r)
     local status = ""
     if mine then
       local inMain = false
       for _, s in ipairs(ro[mine].main) do if s.name == R41.Me() then inMain = true end end
-      status = "  · 你：" .. R41.ROLE_NAME[mine] .. (inMain and (GREEN .. "（正取）|r") or (GREY .. "（候補）|r"))
+      status = "  · 你：" .. R41.ROLE_NAME[mine] .. "・" .. R41.STATUS_NAME[myst]
+        .. (inMain and (GREEN .. "（正取）|r") or (GREY .. "（候補）|r"))
     end
     local closed = r.closed and (RED .. "【已關團】|r ") or ""
     local full = (not r.closed and R41.IsFull(r)) and (GREEN .. " 滿團|r") or ""
-    row.text:SetText(closed .. GOLD .. r.title .. "|r  " .. (r.when or "") .. "  " .. GREY .. "團長 " .. r.leader .. "|r" .. full
+    row.text:SetText(closed .. GOLD .. r.title .. "|r  " .. R41.RaidWhen(r) .. "  " .. GREY .. "團長 " .. r.leader .. "|r" .. full
       .. "\n" .. table.concat(counts, "   ") .. status)
     local specs = {}
     if not r.closed then
@@ -471,7 +515,10 @@ do
         specs[#specs + 1] = { R41.ROLE_NAME[role], function() Warn(R41.SetSignup(r.id, R41.Me(), role)) end,
                               w = 46, disabled = (mine == role) }
       end
-      if mine then specs[#specs + 1] = { "取消", function() Warn(R41.SetSignup(r.id, R41.Me(), "X")) end, w = 46 } end
+      if mine then
+        specs[#specs + 1] = { R41.STATUS_NAME[myst] .. " ▸", function() Warn(R41.SetSignup(r.id, R41.Me(), mine, nextStatus[myst])) end, w = 58 }
+        specs[#specs + 1] = { "取消", function() Warn(R41.SetSignup(r.id, R41.Me(), "X")) end, w = 46 }
+      end
     end
     specs[#specs + 1] = { "名單", function() detailId = r.id; fillDetail(); detail:Show() end, w = 50 }
     if (r.leader == R41.Me() or R41.IsOfficer()) and not r.closed then
@@ -485,7 +532,8 @@ do
     for _, r in pairs(R41.db.raids) do items[#items + 1] = r end
     table.sort(items, function(a, b)
       if (a.closed and 1 or 0) ~= (b.closed and 1 or 0) then return not a.closed end
-      return (a.created or 0) > (b.created or 0)
+      local sa, sb = a.start or a.created or 0, b.start or b.created or 0
+      return sa < sb
     end)
     list:Render(items, render, "目前沒有開團。按右上角「開團」開一個。")
     if detail:IsShown() then fillDetail() end
@@ -538,6 +586,18 @@ do
   local ver = Label(p, GREY .. "R41 v" .. R41.VERSION .. "|r", "GameFontHighlightSmall")
   ver:SetPoint("BOTTOMRIGHT", -4, 6)
 
+  -- 第二排開關
+  local alertBtn = Button(p, "", 150, 24)
+  alertBtn:SetPoint("BOTTOMLEFT", 0, 30)
+  alertBtn:SetScript("OnClick", function() R41.db.alert = not R41.db.alert; p:Refresh() end)
+  local invBtn = Button(p, "", 170, 24)
+  invBtn:SetPoint("BOTTOMLEFT", 154, 30)
+  invBtn:SetScript("OnClick", function() R41.db.autoInvite = not R41.db.autoInvite; p:Refresh() end)
+  local mmBtn = Button(p, "", 150, 24)
+  mmBtn:SetPoint("BOTTOMLEFT", 328, 30)
+  mmBtn:SetScript("OnClick", function() R41.SetMinimap(not R41.db.minimap); p:Refresh() end)
+  p.toggles = { alertBtn, invBtn, mmBtn }
+
   -- 編輯表單（幹部）
   local form = Overlay(p)
   local ft = Label(form, GOLD .. "編輯公告|r " .. GREY .. "（存檔後會傳給公會裡有裝插件的人）|r", "GameFontNormalLarge")
@@ -574,8 +634,89 @@ do
     events:SetText(e)
     meta:SetText(n and (GREY .. "由 " .. n.author .. " 更新於 " .. R41.Ago(n.u) .. "|r") or "")
     popupBtn:SetText("登入跳公告：" .. (R41.db.popup and "開" or "關"))
+    p.toggles[1]:SetText("新需求提示：" .. (R41.db.alert and "開" or "關"))
+    p.toggles[2]:SetText("密我 inv 自動邀請：" .. (R41.db.autoInvite and "開" or "關"))
+    p.toggles[3]:SetText("小地圖按鈕：" .. (R41.db.minimap and "開" or "關"))
     if R41.IsOfficer() then edit:Show() else edit:Hide() end
   end
+end
+
+---------------------------------------------------------------------------
+-- 分裝規則
+---------------------------------------------------------------------------
+do
+  local p = NewPanel("loot")
+  local h1 = Label(p, GOLD .. "分裝規則|r", "GameFontNormalLarge")
+  h1:SetPoint("TOPLEFT", 4, -4)
+  local d = Label(p, GREY .. "你當隊長、有人進隊時，自動在隊伍頻道說一次（同一隊只說一次）。只替打開的人說話。|r", "GameFontHighlightSmall")
+  d:SetPoint("TOPLEFT", 4, -28)
+  d:SetWidth(540)
+  local box = MultiInput(p, 540, 140, R41.MAX_RULE_LINE * R41.MAX_RULE_LINES)
+  box:SetPoint("TOPLEFT", 6, -50)
+  local hint = Label(p, GREY .. "一行一句，最多 " .. R41.MAX_RULE_LINES .. " 行，每行最多 " .. R41.MAX_RULE_LINE .. " 字。|r", "GameFontHighlightSmall")
+  hint:SetPoint("TOPLEFT", 4, -198)
+
+  local save = Button(p, "存檔", 90, 24)
+  save:SetPoint("TOPLEFT", 4, -220)
+  local reset = Button(p, "恢復預設", 100, 24)
+  reset:SetPoint("TOPLEFT", 98, -220)
+  local post = Button(p, "發到隊伍", 100, 24)
+  post:SetPoint("TOPLEFT", 202, -220)
+  local saved = Label(p, "", "GameFontHighlightSmall")
+  saved:SetPoint("LEFT", post, "RIGHT", 10, 0)
+
+  local onBtn = Button(p, "", 200, 24)
+  onBtn:SetPoint("TOPLEFT", 4, -260)
+  local raidBtn = Button(p, "", 200, 24)
+  raidBtn:SetPoint("TOPLEFT", 208, -260)
+  local note = Label(p, "", "GameFontHighlightSmall")
+  note:SetPoint("TOPLEFT", 4, -296)
+  note:SetWidth(540)
+  note:SetJustifyV("TOP")
+
+  local function fill()
+    box.edit:SetText(table.concat(R41.db.loot.lines, "\n"))
+  end
+  save:SetScript("OnClick", function()
+    R41.SetLootLines(box.edit:GetText())
+    box.edit:ClearFocus()
+    fill()
+    saved:SetText(GREEN .. "已存檔|r")
+    C_Timer.After(3, function() saved:SetText("") end)
+  end)
+  reset:SetScript("OnClick", function() R41.ResetLootLines(); fill(); saved:SetText(GREY .. "已恢復預設（記得存檔）|r") end)
+  post:SetScript("OnClick", function()
+    R41.SetLootLines(box.edit:GetText())
+    R41.PostLootRules(true)
+  end)
+  onBtn:SetScript("OnClick", function() R41.db.loot.on = not R41.db.loot.on; p:Refresh() end)
+  raidBtn:SetScript("OnClick", function() R41.db.loot.inRaid = not R41.db.loot.inRaid; p:Refresh() end)
+
+  local shown = false
+  p:SetScript("OnShow", function() fill() end)
+  function p:Refresh()
+    if not shown then fill(); shown = true end
+    onBtn:SetText("當隊長自動說：" .. (R41.db.loot.on and (GREEN .. "開|r") or "關"))
+    raidBtn:SetText("團隊也自動說：" .. (R41.db.loot.inRaid and (GREEN .. "開|r") or "關"))
+    note:SetText(GREY .. "戰鬥中、首領戰時不會說，會等脫戰再說（最多等 5 分鐘）。隊伍散掉後重新組隊會再說一次。"
+      .. "隨時可以按「發到隊伍」或打 /r41 規則 再發一次。|r")
+  end
+end
+
+---------------------------------------------------------------------------
+-- DKP（準備中）
+---------------------------------------------------------------------------
+do
+  local p = NewPanel("dkp")
+  local h1 = Label(p, GOLD .. "DKP 統計|r  " .. GREY .. "準備中|r", "GameFontNormalLarge")
+  h1:SetPoint("TOPLEFT", 4, -4)
+  local d = Label(p, "", "GameFontHighlight")
+  d:SetPoint("TOPLEFT", 4, -36)
+  d:SetWidth(540)
+  d:SetJustifyV("TOP")
+  d:SetText("DKP 會放在這裡：每個人的分數、加扣分紀錄，公會裡有裝 R41 的人會自動同步。\n\n"
+    .. "加分和扣分的規則等會長決定後才會打開，現在這一頁還不能用。")
+  function p:Refresh() end
 end
 
 ---------------------------------------------------------------------------
@@ -659,7 +800,155 @@ R41.OnChange(function(kind)
     R41.Print("公會公告更新了，輸入 " .. GOLD .. "/r41 info|r 查看。")
   end
 end)
-main:SetScript("OnShow", function() ShowPanel(current) end)
+main:SetScript("OnShow", function()
+  ShowPanel(current)
+  R41.unread = 0
+  if R41.UpdateMinimap then R41.UpdateMinimap() end
+end)
+
+---------------------------------------------------------------------------
+-- 新需求、新團提示
+---------------------------------------------------------------------------
+R41.unread = 0
+R41.OnChange(function(kind, item)
+  if kind ~= "newpost" and kind ~= "newraid" then return end
+  if not R41.db or R41.db.alert == false or type(item) ~= "table" then return end
+  R41.unread = (R41.unread or 0) + 1
+  if kind == "newpost" then
+    R41.Print(GOLD .. "新需求|r [" .. (item.cat or "其他") .. "] " .. (item.title or "") .. GREY .. " — " .. (item.author or "") .. "，/r41 post 查看|r")
+  else
+    R41.Print(GOLD .. "新開團|r " .. (item.title or "") .. " " .. R41.RaidWhen(item) .. GREY .. " — 團長 " .. (item.leader or "") .. "，/r41 raid 報名|r")
+  end
+  if PlaySound and SOUNDKIT and SOUNDKIT.TELL_MESSAGE then pcall(PlaySound, SOUNDKIT.TELL_MESSAGE) end
+  if R41.UpdateMinimap then R41.UpdateMinimap() end
+end)
+
+---------------------------------------------------------------------------
+-- 小地圖按鈕（左鍵開視窗、右鍵看公告、拖曳移動）
+---------------------------------------------------------------------------
+local function Counts()
+  local np, nr = 0, 0
+  if R41.db then
+    for _, it in pairs(R41.db.posts) do if not it.deleted then np = np + 1 end end
+    for _, r in pairs(R41.db.raids) do if not r.closed then nr = nr + 1 end end
+  end
+  return np, nr
+end
+
+local mm
+local function PlaceMinimap()
+  if not mm or not Minimap then return end
+  local a = math.rad(R41.db and R41.db.minimapAngle or 200)
+  local r = (Minimap:GetWidth() / 2) + 5
+  mm:ClearAllPoints()
+  mm:SetPoint("CENTER", Minimap, "CENTER", math.cos(a) * r, math.sin(a) * r)
+end
+
+local function CreateMinimapButton()
+  if mm or not Minimap then return end
+  mm = CreateFrame("Button", "R41MinimapButton", Minimap)
+  mm:SetSize(31, 31)
+  mm:SetFrameStrata("MEDIUM")
+  mm:SetFrameLevel(8)
+  mm:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  mm:RegisterForDrag("LeftButton")
+  mm:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+  local bg = mm:CreateTexture(nil, "BACKGROUND")
+  bg:SetSize(20, 20)
+  bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+  bg:SetPoint("TOPLEFT", 7, -5)
+  local icon = mm:CreateTexture(nil, "ARTWORK")
+  icon:SetSize(18, 18)
+  icon:SetTexture("Interface\\Icons\\INV_Shirt_GuildTabard_01")
+  icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  icon:SetPoint("TOPLEFT", 7, -6)
+  local border = mm:CreateTexture(nil, "OVERLAY")
+  border:SetSize(53, 53)
+  border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+  border:SetPoint("TOPLEFT")
+  local glow = mm:CreateTexture(nil, "OVERLAY", nil, 1)
+  glow:SetSize(44, 44)
+  glow:SetPoint("CENTER", 0, 0)
+  glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+  glow:SetBlendMode("ADD")
+  glow:SetVertexColor(1, 0.8, 0.2)
+  glow:Hide()
+  local badge = mm:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+  badge:SetPoint("BOTTOMRIGHT", -2, 3)
+  mm.glow, mm.badge = glow, badge
+
+  mm:SetScript("OnClick", function(self, button)
+    if button == "RightButton" then
+      R41.ShowLoginPopup(true)
+    elseif main:IsShown() then
+      main:Hide()
+    else
+      main:Show()
+    end
+  end)
+  mm:SetScript("OnDragStart", function(self)
+    self:SetScript("OnUpdate", function()
+      local mx, my = Minimap:GetCenter()
+      local cx, cy = GetCursorPosition()
+      local sc = Minimap:GetEffectiveScale()
+      cx, cy = cx / sc, cy / sc
+      local atan2 = math.atan2 or function(y, x) return math.atan(y, x) end
+      R41.db.minimapAngle = math.deg(atan2(cy - my, cx - mx)) % 360
+      PlaceMinimap()
+    end)
+  end)
+  mm:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+  mm:SetScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:AddLine(GOLD .. "R41|r 公會助手")
+    local np, nr = Counts()
+    GameTooltip:AddLine("需求互助 " .. np .. " 則 · 開團中 " .. nr .. " 團", 1, 1, 1)
+    if (R41.unread or 0) > 0 then GameTooltip:AddLine("新的 " .. R41.unread .. " 則", 0.25, 1, 0.25) end
+    GameTooltip:AddLine("左鍵：打開視窗　右鍵：公告　拖曳：移動", 0.7, 0.7, 0.7)
+    GameTooltip:Show()
+  end)
+  mm:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+end
+
+function R41.UpdateMinimap()
+  if not R41.db then return end
+  if not R41.db.minimap then if mm then mm:Hide() end return end
+  CreateMinimapButton()
+  if not mm then return end
+  PlaceMinimap()
+  local n = R41.unread or 0
+  if n > 0 then
+    mm.badge:SetText(n > 9 and "9+" or tostring(n))
+    mm.glow:Show()
+  else
+    local _, nr = Counts()
+    mm.badge:SetText(nr > 0 and (GREY .. nr .. "|r") or "")
+    mm.glow:Hide()
+  end
+  mm:Show()
+end
+
+function R41.SetMinimap(on)
+  R41.db.minimap = on and true or false
+  R41.UpdateMinimap()
+end
+
+-- 遊戲內建的插件選單（小地圖旁的方塊按鈕）
+function R41_OnAddonCompartmentClick()
+  if main:IsShown() then main:Hide() else main:Show() end
+end
+
+do
+  local f = CreateFrame("Frame")
+  f:RegisterEvent("PLAYER_LOGIN")
+  f:SetScript("OnEvent", function() R41.UpdateMinimap() end)
+end
+R41.OnChange(function(kind)
+  if kind == "posts" or kind == "raids" or kind == "prune" then
+    if R41.UpdateMinimap then R41.UpdateMinimap() end
+  end
+end)
 C_Timer.NewTicker(30, function()
   if main:IsShown() and panels[current] and panels[current].Refresh then panels[current]:Refresh() end
 end)
@@ -683,12 +972,26 @@ SlashCmdList["R41"] = function(msg)
   elseif msg == "popup" then
     R41.db.popup = not R41.db.popup
     R41.Print("登入跳公告：" .. (R41.db.popup and "開" or "關"))
+  elseif msg == "loot" or msg == "rules" or msg == "規則" then
+    R41.PostLootRules(true)
+  elseif msg == "dkp" then
+    main:Show(); ShowPanel("dkp")
+  elseif msg == "alert" or msg == "提示" then
+    R41.db.alert = not R41.db.alert
+    R41.Print("新需求提示：" .. (R41.db.alert and "開" or "關"))
+  elseif msg == "inv" or msg == "autoinv" then
+    R41.db.autoInvite = not R41.db.autoInvite
+    R41.Print("密我 inv 自動邀請：" .. (R41.db.autoInvite and "開" or "關"))
+  elseif msg == "minimap" or msg == "小地圖" then
+    R41.SetMinimap(not R41.db.minimap)
+    R41.Print("小地圖按鈕：" .. (R41.db.minimap and "開" or "關"))
   elseif msg == "debug" then
     R41.db.debug = not R41.db.debug
     R41.Print("除錯訊息：" .. (R41.db.debug and "開" or "關") .. "，待送訊息 " .. R41.QueueSize() .. " 則，你的公會階級 "
       .. tostring(R41.RankOf(R41.Me())) .. (R41.IsOfficer() and "（幹部）" or "")
       .. "，角色全名 " .. R41.FullName(R41.Me()) .. (R41.IsSuperAdmin() and "（最高權限）" or ""))
   else
-    R41.Print("/r41 打開視窗 · /r41 post 需求互助 · /r41 raid 開團報名 · /r41 info 公告 · /r41 sync 同步 · /r41 popup 開關登入跳窗")
+    R41.Print("/r41 打開視窗 · post 需求互助 · raid 開團報名 · info 公告 · 規則 發分裝規則 · sync 同步")
+    R41.Print("開關：popup 登入跳窗 · alert 新需求提示 · inv 密語自動邀請 · minimap 小地圖按鈕 · debug 除錯")
   end
 end
