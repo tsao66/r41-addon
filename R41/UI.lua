@@ -958,7 +958,7 @@ local function CreateMinimapButton()
   mm:SetSize(31, 31)
   mm:SetFrameStrata("MEDIUM")
   mm:SetFrameLevel(8)
-  mm:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  mm:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
   mm:RegisterForDrag("LeftButton")
   mm:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
   local bg = mm:CreateTexture(nil, "BACKGROUND")
@@ -986,7 +986,9 @@ local function CreateMinimapButton()
   mm.glow, mm.badge = glow, badge
 
   mm:SetScript("OnClick", function(self, button)
-    if button == "RightButton" then
+    if (button == "MiddleButton" or (button == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown())) and R41.TogglePingBar then
+      R41.TogglePingBar()
+    elseif button == "RightButton" then
       R41.ShowLoginPopup(true)
     elseif main:IsShown() then
       main:Hide()
@@ -1015,6 +1017,7 @@ local function CreateMinimapButton()
     if (R41.unread or 0) > 0 then GameTooltip:AddLine("新的 " .. R41.unread .. " 則", 0.25, 1, 0.25) end
     GameTooltip:AddLine("線上有裝 R41：" .. #R41.AddonUsers() .. " 人", 1, 1, 1)
     GameTooltip:AddLine("左鍵：打開視窗　右鍵：公告　拖曳：移動", 0.7, 0.7, 0.7)
+    if R41.TogglePingBar then GameTooltip:AddLine("Shift+左鍵或中鍵：標示面板", 0.7, 0.7, 0.7) end
     GameTooltip:Show()
   end)
   mm:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
@@ -1044,7 +1047,8 @@ function R41.SetMinimap(on)
 end
 
 -- 遊戲內建的插件選單（小地圖旁的方塊按鈕）
-function R41_OnAddonCompartmentClick()
+function R41_OnAddonCompartmentClick(_, button)
+  if button == "RightButton" and R41.TogglePingBar then R41.TogglePingBar(); return end
   if main:IsShown() then main:Hide() else main:Show() end
 end
 
@@ -1094,6 +1098,8 @@ SlashCmdList["R41"] = function(msg)
     local names = {}
     for i, u in ipairs(list) do names[i] = u.name .. " v" .. u.v .. (u.old and "（舊版）" or "") end
     R41.Print("線上有裝 R41：" .. #list .. " 人" .. (#names > 0 and ("：" .. table.concat(names, "、")) or ""))
+  elseif msg == "ping" or msg:sub(1, 5) == "ping " or msg == "標示" then
+    R41.PingCommand((msg:match("^ping%s+(.+)$") or ""))
   elseif msg == "dkp" then
     main:Show(); ShowPanel("dkp")
   elseif msg == "alert" or msg == "提示" then
@@ -1112,6 +1118,6 @@ SlashCmdList["R41"] = function(msg)
       .. "，角色全名 " .. R41.FullName(R41.Me()) .. (R41.IsSuperAdmin() and "（最高權限）" or ""))
   else
     R41.Print("R41 v" .. R41.VERSION_LABEL .. "：/r41 打開視窗 · post 需求互助 · raid 開團報名 · info 公告 · who 有裝插件的人 · 規則 發分裝規則 · sync 同步")
-    R41.Print("開關：popup 登入跳窗 · alert 新需求提示 · inv 密語自動邀請 · minimap 小地圖按鈕 · sound 音效設定 · mute 靜音 · debug 除錯")
+    R41.Print("開關：popup 登入跳窗 · alert 新需求提示 · inv 密語自動邀請 · minimap 小地圖按鈕 · sound 音效設定 · mute 靜音 · ping 標示面板 · debug 除錯")
   end
 end

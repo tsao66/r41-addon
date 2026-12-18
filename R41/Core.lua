@@ -12,7 +12,8 @@ _G.R41 = R41
 ---------------------------------------------------------------------------
 R41.VERSION = "0.4.1"
 R41.BETA = true
-R41.VERSION_LABEL = R41.VERSION .. (R41.BETA and " BETA" or "")
+R41.BUILD = "標示測試"   -- 個人試用版的標記；對外報到的版本仍是 R41.VERSION
+R41.VERSION_LABEL = R41.VERSION .. (R41.BETA and " BETA" or "") .. (R41.BUILD and (" " .. R41.BUILD) or "")
 R41.PREFIX = "R41"
 R41.PROTO = "1"
 R41.SITE = "r41.site"

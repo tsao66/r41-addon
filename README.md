@@ -1,0 +1,21 @@
+# r41-addon
+
+公會「羅斯福路四段一號」的遊戲內插件 **R41 公會助手**（魔獸世界：永恆，Interface 16001/16002）。
+
+功能：需求互助、開團報名、公會資訊板、小地圖按鈕、開團前提醒、密語 inv 自動邀請、隊長自動發分裝規則、音效設定、`/r41 who` 查看線上誰裝了插件。
+
+## 檔案
+
+- `R41/`：插件本體（`R41.toc`、`Core.lua`、`UI.lua`、`Ping.lua`），整個資料夾放到 `World of Warcraft\_forever_\Interface\AddOns\`
+- `tests/core_test.lua`：在遊戲外跑的 Lua 測試（`lua tests/core_test.lua R41`）
+- `安裝說明.txt`：給公會成員看的安裝與使用說明
+
+## 版本
+
+| tag | 說明 |
+|---|---|
+| `v0.1.0` ～ `v0.4.0` | 早期測試版 |
+| `v0.4.1-BETA` | **目前 r41.site/addon 提供下載的版本** |
+| `main` 最新 commit | 0.4.1-BETA-ping「標示按鈕」測試版，尚未放上網站 |
+
+zip 打包檔不進版本控制（見 `.gitignore`），要發佈時從 `R41/` 資料夾重新打包。
