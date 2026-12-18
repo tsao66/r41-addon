@@ -10,7 +10,7 @@ _G.R41 = R41
 ---------------------------------------------------------------------------
 -- 設定
 ---------------------------------------------------------------------------
-R41.VERSION = "0.5.0"
+R41.VERSION = "0.6.0"
 R41.BETA = true
 R41.BUILD = nil          -- 個人試用版才填標記（例如「標示測試」）；對外報到的版本是 R41.VERSION
 R41.VERSION_LABEL = R41.VERSION .. (R41.BETA and " BETA" or "") .. (R41.BUILD and (" " .. R41.BUILD) or "")
@@ -359,6 +359,7 @@ R41.rank = {}
 R41.online = {}       -- 公會名單上誰在線上（名字 -> true/false）
 R41.rosterClass = {}
 R41.rosterAt = 0
+R41.rosterFull = {}   -- 名字 -> 公會名單上的完整名字（密語用）
 local flagCache = {}
 
 function R41.RefreshRoster()
@@ -370,6 +371,7 @@ function R41.RefreshRoster()
     local name, _, rankIndex, _, _, _, _, _, isOnline, _, classToken = GetGuildRosterInfo(i)
     if name then
       local k = norm(name)
+      if k then R41.rosterFull[k] = name end
       rank[k] = rankIndex
       online[k] = isOnline and true or false
       if type(classToken) == "string" then cls[k] = classToken end
@@ -543,6 +545,18 @@ end
 
 local function sendWhisper(fields, target)
   enqueue(buildMsg(fields), "WHISPER", target)
+end
+
+-- 給其他檔案用
+R41.SendGuild = sendGuild
+R41.SendWhisper = sendWhisper
+function R41.SendGroup(fields)
+  local chan
+  if IsInRaid and IsInRaid() then chan = "RAID"
+  elseif IsInGroup and IsInGroup() then chan = "PARTY" end
+  if not chan then return false end
+  enqueue(buildMsg(fields), chan)
+  return true
 end
 
 ---------------------------------------------------------------------------
@@ -825,10 +839,14 @@ local function noteUser(name, ver, cls)
     db.users = db.users or {}
     db.users[name] = { v = ver, t = now() }
   end
-  if name ~= me() and ver ~= "?" and not newerNoticed
-     and R41.CompareVersion(ver, R41.VERSION) > 0 then
-    newerNoticed = true
-    R41.Print("公會裡有人用更新的 R41（" .. ver .. "），可以到 r41.site 下載新版。")
+  if name ~= me() and ver ~= "?" and R41.CompareVersion(ver, R41.VERSION) > 0 then
+    if not R41.newestSeen or R41.CompareVersion(ver, R41.newestSeen) > 0 then R41.newestSeen = ver end
+    if not newerNoticed then
+      -- 每次上線只提醒一次
+      newerNoticed = true
+      R41.Print("有新版 R41（" .. ver .. "），請到 " .. R41.SITE .. "/addon 下載。你現在是 " .. R41.VERSION .. "。")
+      changed("newer", ver)
+    end
   end
   changed("users", name)
 end
@@ -908,7 +926,12 @@ end
 ---------------------------------------------------------------------------
 local chunks = {}
 
-local function handle(msg, sender, fullSender, relay)
+R41.kinds = {}          -- 其他檔案加的訊息種類：種類 -> function(f, sender, fullSender, chan)
+R41.whisperKinds = {}   -- 可以用密語收的種類：種類 -> function(sender) 回傳要不要收
+R41.groupKinds = {}     -- 可以在隊伍／團隊頻道收的種類：種類 -> true
+R41.fullOf = {}         -- 名字 -> 對方傳訊時的完整名字（密語回覆用）
+
+local function handle(msg, sender, fullSender, relay, chan)
   local f = split(msg)
   if f[1] ~= R41.PROTO then return end
   table.remove(f, 1)
@@ -923,43 +946,94 @@ local function handle(msg, sender, fullSender, relay)
     if who == me() and not syncFrom and now() < syncOpenUntil then syncFrom = sender end
   elseif appliers[kind] then
     appliers[kind](f, sender, relay)
+  elseif R41.kinds[kind] then
+    R41.kinds[kind](f, sender, fullSender, chan)
   end
 end
+
+local function addChunk(sender, mid, idx, total, part)
+  idx, total = tonumber(idx), tonumber(total)
+  if not idx or not total or total > 20 or idx < 1 or idx > total then return nil end
+  local key = sender .. ":" .. mid
+  local c = chunks[key]
+  if not c then
+    -- 太久沒收齊的就丟掉
+    local t, n = now(), 0
+    for k, v in pairs(chunks) do
+      if t - (v.t or 0) > 120 then chunks[k] = nil else n = n + 1 end
+    end
+    if n >= 60 then return nil end
+    c = { n = 0, total = total, parts = {}, t = t }
+    chunks[key] = c
+  end
+  if not c.parts[idx] then c.parts[idx] = part; c.n = c.n + 1 end
+  if c.n == c.total then
+    chunks[key] = nil
+    return table.concat(c.parts)
+  end
+  return nil
+end
+
+local CHUNK_PAT = "^" .. R41.PROTO .. "\tM\t(%x+)\t(%d+)\t(%d+)\t(.*)$"
+local KIND_PAT = "^" .. R41.PROTO .. "\t(%w+)"
 
 function R41.OnAddonMessage(prefix, msg, chan, fullSender)
   if prefix ~= R41.PREFIX then return end
   if issecretvalue and (issecretvalue(msg) or issecretvalue(fullSender) or issecretvalue(chan)) then return end
   if type(msg) ~= "string" or type(fullSender) ~= "string" then return end
   local sender = norm(fullSender)
-  if chan ~= "GUILD" and chan ~= "WHISPER" then return end
-  if chan == "WHISPER" and msg:match("^" .. R41.PROTO .. "\tH\t") then
-    -- 報到的回覆：公會成員密我的就收（名單還沒載入時先收）
-    if R41.IsMember(sender) or next(R41.rank) == nil then handle(msg, sender, fullSender, true) end
+  if not sender then return end
+  if chan == "PARTY" or chan == "RAID" or chan == "INSTANCE_CHAT" then
+    -- 隊伍頻道只收特定種類（例如團長查龍火護符），不分段
+    local kind = msg:match(KIND_PAT)
+    if kind and R41.groupKinds[kind] then handle(msg, sender, fullSender, false, chan) end
     return
   end
-  if chan == "WHISPER" then
-    -- 密語只收「剛剛認領幫我同步的那個人」送來的資料
-    if now() >= syncOpenUntil then return end
-    if not syncFrom and R41.IsMember(sender) then syncFrom = sender end
-    if syncFrom ~= sender then return end
+  if chan ~= "GUILD" and chan ~= "WHISPER" then return end
+  if chan == "GUILD" then
+    R41.fullOf[sender] = fullSender
+    local mid, idx, total, part = msg:match(CHUNK_PAT)
+    if mid then
+      local whole = addChunk(sender, mid, idx, total, part)
+      if whole then handle(whole, sender, fullSender, false, chan) end
+      return
+    end
+    handle(msg, sender, fullSender, false, chan)
+    return
   end
-  local relay = (chan == "WHISPER")
-  -- 分段訊息
-  local mid, idx, total, part = msg:match("^" .. R41.PROTO .. "\tM\t(%x+)\t(%d+)\t(%d+)\t(.*)$")
-  if mid then
-    idx, total = tonumber(idx), tonumber(total)
-    if total > 20 then return end
-    local key = sender .. ":" .. mid
-    local c = chunks[key]
-    if not c then c = { n = 0, total = total, parts = {}, t = now() }; chunks[key] = c end
-    if not c.parts[idx] then c.parts[idx] = part; c.n = c.n + 1 end
-    if c.n == c.total then
-      chunks[key] = nil
-      handle(table.concat(c.parts), sender, fullSender, relay)
+  -- 以下是密語
+  if msg:match("^" .. R41.PROTO .. "\tH\t") then
+    -- 報到的回覆：公會成員密我的就收（名單還沒載入時先收）
+    if R41.IsMember(sender) or next(R41.rank) == nil then
+      R41.fullOf[sender] = fullSender
+      handle(msg, sender, fullSender, true, chan)
     end
     return
   end
-  handle(msg, sender, fullSender, relay)
+  local kind = msg:match(KIND_PAT)
+  if kind == "M" then
+    -- 分段的密語：先確認對方是可以收的人，收齊再看內容
+    local mid, idx, total, part = msg:match(CHUNK_PAT)
+    if not mid then return end
+    local okSender = R41.IsMember(sender) or (R41.whisperFrom and R41.whisperFrom(sender))
+    if not okSender then return end
+    msg = addChunk(sender, mid, idx, total, part)
+    if not msg then return end
+    kind = msg:match(KIND_PAT)
+  end
+  local accept = kind and R41.whisperKinds[kind]
+  if accept then
+    if accept(sender) then
+      R41.fullOf[sender] = fullSender
+      handle(msg, sender, fullSender, true, chan)
+    end
+    return
+  end
+  -- 其他密語只收「剛剛認領幫我同步的那個人」送來的資料
+  if now() >= syncOpenUntil then return end
+  if not syncFrom and R41.IsMember(sender) then syncFrom = sender end
+  if syncFrom ~= sender then return end
+  handle(msg, sender, fullSender, true, chan)
 end
 
 ---------------------------------------------------------------------------

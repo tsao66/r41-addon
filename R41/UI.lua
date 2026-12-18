@@ -217,10 +217,10 @@ end
 R41.ShowPanel = ShowPanel
 
 local tabDefs = { { "posts", "需求互助" }, { "raids", "開團報名" }, { "info", "公會資訊" },
-                  { "loot", "分裝規則" }, { "dkp", "DKP" } }
+                  { "gear", "成員裝備" }, { "loot", "分裝規則" }, { "dkp", "DKP" } }
 for i, d in ipairs(tabDefs) do
-  local t = Button(main, d[2], 104, 24)
-  t:SetPoint("TOPLEFT", 14 + (i - 1) * 108, -30)
+  local t = Button(main, d[2], 88, 24)
+  t:SetPoint("TOPLEFT", 14 + (i - 1) * 92, -30)
   t:SetScript("OnClick", function() ShowPanel(d[1]) end)
   tabs[d[1]] = t
 end
@@ -828,6 +828,324 @@ do
 end
 
 ---------------------------------------------------------------------------
+-- 成員裝備（身上裝備、背包、銀行）＋ 團長查龍火護符
+---------------------------------------------------------------------------
+do
+  local Gear = R41.Gear
+  local p = NewPanel("gear")
+  local selected = nil   -- 正在看的人
+  local mode = "person"  -- person / search
+  local searchText = ""
+
+  -- 找物品
+  local sl = Label(p, "找物品", "GameFontHighlight")
+  sl:SetPoint("TOPLEFT", 2, -6)
+  local sIn = Input(p, 150, 40)
+  sIn:SetPoint("TOPLEFT", 52, -2)
+  local sBtn = Button(p, "搜尋", 56, 22)
+  sBtn:SetPoint("LEFT", sIn, "RIGHT", 6, 0)
+  local dfBtn = Button(p, "查龍火護符", 110, 22)
+  dfBtn:SetPoint("TOPRIGHT", 0, -2)
+
+  -- 左邊：名單
+  local lf = CreateFrame("ScrollFrame", nil, p, "UIPanelScrollFrameTemplate")
+  lf:SetPoint("TOPLEFT", 0, -32)
+  lf:SetSize(150, 296)
+  local lchild = CreateFrame("Frame", nil, lf)
+  lchild:SetSize(150, 10)
+  lf:SetScrollChild(lchild)
+  local lrows = {}
+  local nameIn = Input(p, 96, 40)
+  nameIn:SetPoint("TOPLEFT", 6, -334)
+  local viewBtn = Button(p, "查看", 56, 22)
+  viewBtn:SetPoint("LEFT", nameIn, "RIGHT", 4, 0)
+
+  -- 右邊：內容
+  local who = Label(p, "", "GameFontNormalLarge")
+  who:SetPoint("TOPLEFT", 186, -34)
+  local sub = Label(p, "", "GameFontHighlightSmall")
+  sub:SetPoint("TOPLEFT", 186, -56)
+  sub:SetWidth(360)
+  local refresh = Button(p, "重新整理", 86, 22)
+  refresh:SetPoint("TOPRIGHT", 0, -30)
+  local rf = CreateFrame("ScrollFrame", nil, p, "UIPanelScrollFrameTemplate")
+  rf:SetPoint("TOPLEFT", 186, -74)
+  rf:SetPoint("BOTTOMRIGHT", -24, 32)
+  local rchild = CreateFrame("Frame", nil, rf)
+  rchild:SetSize(340, 10)
+  rf:SetScrollChild(rchild)
+  local rtext = Label(rchild, "", "GameFontHighlight")
+  rtext:SetPoint("TOPLEFT", 2, -2)
+  rtext:SetWidth(336)
+  rtext:SetJustifyV("TOP")
+  if rtext.SetSpacing then rtext:SetSpacing(2) end
+
+  -- 下面：分享開關
+  local shareGearBtn = Button(p, "", 150, 24)
+  shareGearBtn:SetPoint("BOTTOMLEFT", 0, 0)
+  shareGearBtn:SetScript("OnClick", function() local d = Gear.DB(); d.shareGear = not d.shareGear; p:Refresh() end)
+  local shareBagsBtn = Button(p, "", 200, 24)
+  shareBagsBtn:SetPoint("BOTTOMLEFT", 154, 0)
+  shareBagsBtn:SetScript("OnClick", function() local d = Gear.DB(); d.shareBags = not d.shareBags; p:Refresh() end)
+  local hint = Label(p, GREY .. "背包、銀行預設不分享；銀行要去銀行開一次才記得到。|r", "GameFontHighlightSmall")
+  hint:SetPoint("BOTTOMLEFT", 360, 6)
+  hint:SetWidth(196)
+
+  local function ItemText(id, ench, suf, count)
+    local name, link = Gear.ItemName(id, ench, suf)
+    local s = link or name or (GREY .. "物品 #" .. id .. "（載入中）|r")
+    if count and count > 1 then s = s .. GREY .. " x" .. count .. "|r" end
+    return s
+  end
+
+  local function ItemsBlock(items)
+    local ids = {}
+    for id in pairs(items) do ids[#ids + 1] = id end
+    table.sort(ids, function(a, b)
+      local x, y = Gear.ItemName(a), Gear.ItemName(b)
+      if x and y and x ~= y then return x < y end
+      if (x ~= nil) ~= (y ~= nil) then return x ~= nil end
+      return a < b
+    end)
+    local lines = {}
+    for i, id in ipairs(ids) do lines[i] = "  " .. ItemText(id, 0, 0, items[id]) end
+    return lines
+  end
+
+  local function SetText(lines)
+    rtext:SetText(table.concat(lines, "\n"))
+    local h = (rtext.GetStringHeight and rtext:GetStringHeight()) or (#lines * 16)
+    rchild:SetHeight(math.max(10, (tonumber(h) or 0) + 8))
+  end
+
+  local function FillPerson()
+    refresh:Show()
+    if not selected then
+      who:SetText(GOLD .. "看公會成員裝備|r")
+      sub:SetText(GREY .. "左邊點一個人，或輸入名字按「查看」。|r")
+      SetText({
+        "對方有裝 R41：看得到身上裝備；對方打開分享的話，也看得到背包和銀行。",
+        "",
+        "對方沒裝 R41：要在附近（隊伍裡或是你的目標）才能用觀察看身上裝備。",
+        "",
+        "找物品：輸入物品名稱，找你看過的人誰身上、背包、銀行有。",
+      })
+      refresh:Hide()
+      return
+    end
+    local c = Gear.Get(selected)
+    who:SetText(ClassColored(selected, R41.rosterClass[selected]) .. (selected == R41.Me() and (GREY .. "（你）|r") or ""))
+    local lines = {}
+    if not c then
+      sub:SetText(GREY .. "還沒有資料，按「重新整理」問一次。|r")
+      SetText({ GREY .. "對方沒裝 R41 又不在附近的話，就看不到。|r" })
+      return
+    end
+    local src = ""
+    if c.eqSrc == "inspect" then src = "觀察"
+    elseif c.eqSrc == "r41" then src = "對方的 R41"
+    elseif c.eqSrc == "self" then src = "你自己" end
+    sub:SetText(GREY .. (c.eqT and ("裝備：" .. src .. "，" .. R41.Ago(c.eqT)) or "") .. "|r")
+    lines[#lines + 1] = GOLD .. "身上裝備|r"
+    if c.noGear then
+      lines[#lines + 1] = GREY .. "  對方沒有分享身上裝備|r"
+    elseif c.eq and next(c.eq) then
+      for _, s in ipairs(Gear.SLOTS) do
+        local e = c.eq[s.id]
+        if e then lines[#lines + 1] = "  " .. GREY .. s.name .. "|r  " .. ItemText(e[1], e[2], e[3]) end
+      end
+    else
+      lines[#lines + 1] = GREY .. "  還沒有資料|r"
+    end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = GOLD .. "背包|r" .. (c.bagsT and (GREY .. "  " .. R41.Ago(c.bagsT) .. "|r") or "")
+    if c.noBags then
+      lines[#lines + 1] = GREY .. "  對方沒有分享背包和銀行|r"
+    elseif c.bags then
+      local b = ItemsBlock(c.bags)
+      if #b == 0 then lines[#lines + 1] = GREY .. "  空的|r" end
+      for _, l in ipairs(b) do lines[#lines + 1] = l end
+    else
+      lines[#lines + 1] = GREY .. (c.hasR41 == false and "  要對方裝 R41 才看得到|r" or "  還沒有資料（要對方裝 R41 並打開分享）|r")
+    end
+    if not c.noBags then
+      lines[#lines + 1] = ""
+      lines[#lines + 1] = GOLD .. "銀行|r" .. (c.bankT and (GREY .. "  " .. R41.Ago(c.bankT) .. "|r") or "")
+      if c.bank then
+        local b = ItemsBlock(c.bank)
+        if #b == 0 then lines[#lines + 1] = GREY .. "  空的|r" end
+        for _, l in ipairs(b) do lines[#lines + 1] = l end
+      elseif c.noBank or selected == R41.Me() then
+        lines[#lines + 1] = GREY .. "  還沒記到（要先去銀行打開一次）|r"
+      else
+        lines[#lines + 1] = GREY .. "  還沒有資料|r"
+      end
+    end
+    SetText(lines)
+  end
+
+  local function FillSearch()
+    refresh:Hide()
+    local res = Gear.Search(searchText)
+    who:SetText(GOLD .. "找物品|r「" .. searchText .. "」")
+    sub:SetText(GREY .. "只找你看過的人（左邊名單），找到 " .. #res .. " 筆|r")
+    local lines = {}
+    for _, r in ipairs(res) do
+      lines[#lines + 1] = ClassColored(r.name, R41.rosterClass[r.name]) .. GREY .. " · " .. r.where .. "|r  " .. ItemText(r.id, 0, 0, r.count)
+    end
+    if #lines == 0 then lines[1] = GREY .. "沒有找到。物品名稱要打對（可以只打一部分），沒看過的人不會算進來。|r" end
+    SetText(lines)
+  end
+
+  local function FillList()
+    local people = Gear.People()
+    for i, it in ipairs(people) do
+      local b = lrows[i]
+      if not b then
+        b = CreateFrame("Button", nil, lchild)
+        b:SetSize(146, 20)
+        local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetPoint("LEFT", 4, 0)
+        fs:SetJustifyH("LEFT")
+        b.fs = fs
+        local hl = b:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetAllPoints()
+        hl:SetColorTexture(1, 0.8, 0.3, 0.15)
+        lrows[i] = b
+      end
+      b:ClearAllPoints()
+      b:SetPoint("TOPLEFT", 0, -(i - 1) * 21)
+      local tag = ""
+      if it.tag == "me" then tag = GREY .. "（你）|r"
+      elseif it.tag == "r41" then tag = GREEN .. " R41|r" end
+      local mark = (it.name == selected and mode == "person") and (GOLD .. "> |r") or ""
+      b.fs:SetText(mark .. ClassColored(it.name, it.c) .. tag)
+      local name = it.name
+      b:SetScript("OnClick", function()
+        selected, mode = name, "person"
+        local c = Gear.Get(name)
+        if name ~= R41.Me() and (not c or not c.eqT or R41.Now() - c.eqT > 300) then
+          local _, msg = Gear.View(name)
+          if msg then R41.Print(name .. "：" .. msg) end
+        end
+        p:Refresh()
+      end)
+      b:Show()
+    end
+    for i = #people + 1, #lrows do lrows[i]:Hide() end
+    lchild:SetHeight(math.max(10, #people * 21))
+  end
+
+  function p:Refresh()
+    local d = Gear.DB()
+    if not d then return end
+    shareGearBtn:SetText("分享身上裝備：" .. (d.shareGear and (GREEN .. "開|r") or (RED .. "關|r")))
+    shareBagsBtn:SetText("分享背包和銀行：" .. (d.shareBags and (GREEN .. "開|r") or (RED .. "關|r")))
+    FillList()
+    if mode == "search" then FillSearch() else FillPerson() end
+  end
+
+  local function DoSearch()
+    searchText = (sIn:GetText() or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    sIn:ClearFocus()
+    if searchText == "" then mode = "person" else mode = "search" end
+    p:Refresh()
+  end
+  sBtn:SetScript("OnClick", DoSearch)
+  sIn:SetScript("OnEnterPressed", DoSearch)
+
+  local function DoView()
+    local n = R41.Norm(nameIn:GetText() or "")
+    nameIn:ClearFocus()
+    if not n then return end
+    selected, mode = n, "person"
+    local _, msg = Gear.View(n)
+    if msg then R41.Print(n .. "：" .. msg) end
+    p:Refresh()
+  end
+  viewBtn:SetScript("OnClick", DoView)
+  nameIn:SetScript("OnEnterPressed", DoView)
+  refresh:SetScript("OnClick", function()
+    if not selected then return end
+    local _, msg = Gear.View(selected)
+    if msg then R41.Print(selected .. "：" .. msg) end
+    p:Refresh()
+  end)
+
+  -- 龍火護符名單
+  local df = Overlay(p)
+  local dt = Label(df, GOLD .. "龍火護符檢查|r", "GameFontNormalLarge")
+  dt:SetPoint("TOPLEFT", 16, -14)
+  local dc = Label(df, "", "GameFontHighlight")
+  dc:SetPoint("TOPLEFT", 16, -40)
+  dc:SetWidth(520)
+  local dsf = CreateFrame("ScrollFrame", nil, df, "UIPanelScrollFrameTemplate")
+  dsf:SetPoint("TOPLEFT", 16, -64)
+  dsf:SetPoint("BOTTOMRIGHT", -36, 48)
+  local dchild = CreateFrame("Frame", nil, dsf)
+  dchild:SetSize(480, 10)
+  dsf:SetScrollChild(dchild)
+  local dtext = Label(dchild, "", "GameFontHighlight")
+  dtext:SetPoint("TOPLEFT", 4, -2)
+  dtext:SetWidth(470)
+  dtext:SetJustifyV("TOP")
+  if dtext.SetSpacing then dtext:SetSpacing(3) end
+  local again = Button(df, "重新查", 100, 24)
+  again:SetPoint("BOTTOMLEFT", 14, 12)
+  local dnote = Label(df, GREY .. "沒裝 R41 的人會試著觀察脖子；只看得到身上，背包不知道。|r", "GameFontHighlightSmall")
+  dnote:SetPoint("BOTTOMLEFT", 120, 18)
+  local dclose = Button(df, "關閉", 90, 24)
+  dclose:SetPoint("BOTTOMRIGHT", -14, 12)
+  dclose:SetScript("OnClick", function() df:Hide() end)
+
+  local DF_COLOR = { E = GREEN, B = GREEN, K = RED, N = RED, X = RED, U = GREY, ["?"] = GREY }
+  function df:Fill()
+    local c = Gear.check
+    if not c then
+      dc:SetText(GREY .. "還沒查過。你是隊長或團隊助理時，按「重新查」。|r")
+      dtext:SetText("")
+      return
+    end
+    local have, miss, unk = Gear.CheckCounts()
+    dc:SetText((c.done and "" or (GOLD .. "等大家回覆中… |r")) .. "有帶 " .. GREEN .. have .. "|r 人 · 沒帶 " .. RED .. miss
+      .. "|r 人 · 不知道 " .. unk .. " 人" .. GREY .. "（共 " .. #c.members .. " 人，" .. R41.Ago(c.started) .. "）|r")
+    local lines = {}
+    for _, r in ipairs(Gear.CheckList()) do
+      local st = r.st or "?"
+      local txt = Gear.DF_NAME[st] or st
+      if not c.done and st == "?" then txt = "等回覆" end
+      lines[#lines + 1] = ClassColored(r.name, r.c) .. "  " .. (DF_COLOR[st] or "") .. txt .. "|r"
+        .. (r.src == "inspect" and (GREY .. "（觀察）|r") or "")
+    end
+    dtext:SetText(table.concat(lines, "\n"))
+    local h = (dtext.GetStringHeight and dtext:GetStringHeight()) or (#lines * 16)
+    dchild:SetHeight(math.max(10, (tonumber(h) or 0) + 8))
+  end
+
+  local function StartCheck()
+    local ok, err = Gear.StartDrakefireCheck()
+    if not ok then R41.Print(RED .. err .. "|r") end
+    df:Fill()
+    df:Show()
+  end
+  again:SetScript("OnClick", StartCheck)
+  dfBtn:SetScript("OnClick", StartCheck)
+  R41.OpenDrakefire = function(start)
+    main:Show(); ShowPanel("gear")
+    if start then StartCheck() else df:Fill(); df:Show() end
+  end
+  R41.OpenGear = function(name)
+    main:Show(); ShowPanel("gear")
+    if name and name ~= "" then nameIn:SetText(name); DoView() end
+  end
+
+  R41.OnChange(function(kind, name)
+    if kind == "drakefire" and df:IsShown() then df:Fill() end
+    if (kind == "gear" or kind == "gearitems") and main:IsShown() and current == "gear" then p:Refresh() end
+  end)
+end
+
+---------------------------------------------------------------------------
 -- 登入公告視窗
 ---------------------------------------------------------------------------
 local pop = CreateFrame("Frame", "R41LoginPopup", UIParent, "BasicFrameTemplateWithInset")
@@ -916,6 +1234,47 @@ main:SetScript("OnShow", function()
   ShowPanel(current)
   R41.unread = 0
   if R41.UpdateMinimap then R41.UpdateMinimap() end
+end)
+
+---------------------------------------------------------------------------
+-- 有新版提醒（每次上線最多跳一次；戰鬥中等脫戰）
+---------------------------------------------------------------------------
+local ADDON_URL = "https://" .. R41.SITE .. "/addon"
+if StaticPopupDialogs then
+  StaticPopupDialogs["R41_NEWER"] = {
+    text = "|cfff2b632R41 公會助手|r 有新版 %s\n你現在是 %s，請到 r41.site/addon 下載。\n（網址可以按 Ctrl+C 複製）",
+    button1 = "知道了",
+    hasEditBox = true,
+    editBoxWidth = 240,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    preferredIndex = 3,
+    OnShow = function(self)
+      local e = self.editBox or (self.GetEditBox and self:GetEditBox())
+      if e then e:SetText(ADDON_URL); e:SetFocus(); e:HighlightText() end
+    end,
+    EditBoxOnTextChanged = function(self)
+      if self:GetText() ~= ADDON_URL then self:SetText(ADDON_URL); self:HighlightText() end
+    end,
+    EditBoxOnEnterPressed = function(self) self:GetParent():Hide() end,
+    EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
+  }
+end
+
+local function ShowNewer(ver, tries)
+  if not StaticPopup_Show then return end
+  if InCombatLockdown and InCombatLockdown() then
+    if (tries or 0) < 60 then C_Timer.After(10, function() ShowNewer(ver, (tries or 0) + 1) end) end
+    return
+  end
+  StaticPopup_Show("R41_NEWER", R41.newestSeen or ver, R41.VERSION)
+end
+
+R41.OnChange(function(kind, ver)
+  if kind ~= "newer" then return end
+  title:SetText(GOLD .. "R41|r 公會助手 " .. GREY .. "v" .. R41.VERSION_LABEL .. "|r " .. RED .. "有新版 " .. tostring(R41.newestSeen or ver) .. "|r")
+  C_Timer.After(3, function() ShowNewer(ver) end)
 end)
 
 ---------------------------------------------------------------------------
@@ -1090,7 +1449,8 @@ end)
 ---------------------------------------------------------------------------
 SLASH_R411 = "/r41"
 SlashCmdList["R41"] = function(msg)
-  msg = (msg or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  local raw = (msg or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  msg = raw:lower()
   if msg == "" then
     if main:IsShown() then main:Hide() else main:Show() end
   elseif msg == "post" or msg == "需求" then
@@ -1122,6 +1482,14 @@ SlashCmdList["R41"] = function(msg)
     R41.Print("小地圖圖示數字：" .. R41.BadgeName())
   elseif msg == "dkp" then
     main:Show(); ShowPanel("dkp")
+  elseif msg == "gear" or msg == "裝備" then
+    R41.OpenGear()
+  elseif msg:match("^gear ") or msg:match("^裝備 ") then
+    R41.OpenGear((raw:gsub("^%S+%s+", "")))
+  elseif msg == "df" or msg == "龍火" or msg == "drakefire" then
+    R41.OpenDrakefire(false)
+  elseif msg == "dfcheck" or msg == "查龍火" then
+    R41.OpenDrakefire(true)
   elseif msg == "alert" or msg == "提示" then
     R41.db.alert = not R41.db.alert
     R41.Print("新需求提示：" .. (R41.db.alert and "開" or "關"))
@@ -1137,7 +1505,7 @@ SlashCmdList["R41"] = function(msg)
       .. tostring(R41.RankOf(R41.Me())) .. (R41.IsOfficer() and "（幹部）" or "")
       .. "，角色全名 " .. R41.FullName(R41.Me()) .. (R41.IsSuperAdmin() and "（最高權限）" or ""))
   else
-    R41.Print("R41 v" .. R41.VERSION_LABEL .. "：/r41 打開視窗 · post 需求互助 · raid 開團報名 · info 公告 · who 有裝插件的人 · 規則 發分裝規則 · sync 同步")
+    R41.Print("R41 v" .. R41.VERSION_LABEL .. "：/r41 打開視窗 · post 需求互助 · raid 開團報名 · info 公告 · who 有裝插件的人 · 裝備 [名字] 看成員裝備 · 查龍火 團長查龍火護符 · 規則 發分裝規則 · sync 同步")
     R41.Print("開關：popup 登入跳窗 · alert 新需求提示 · inv 密語自動邀請 · minimap 小地圖按鈕 · sound 音效設定 · mute 靜音 · 數字 小地圖圖示數字 · debug 除錯")
   end
 end

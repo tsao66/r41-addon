@@ -385,8 +385,9 @@ bus[#bus+1] = { from = "Cc 丙", msg = "1\tH\t9.9.9\t\tDRUID", chan = "GUILD", p
 bus[#bus+1] = { from = "Bb 乙", msg = "1\tH\t9.9.8\t\tPRIEST", chan = "GUILD", prefix = "R41" }
 run(2)
 local newerMsgs = 0
-for _, m in ipairs(A.printed) do if m:find("更新的 R41") then newerMsgs = newerMsgs + 1 end end
+for _, m in ipairs(A.printed) do if m:find("有新版 R41") then newerMsgs = newerMsgs + 1 end end
 check(newerMsgs == 1, "newer version notice printed once")
+check(A.R41.newestSeen == "9.9.9", "newest version remembered")
 -- 下線的人不列
 offline["Cc 丙"] = true
 fire(A, "GUILD_ROSTER_UPDATE")
