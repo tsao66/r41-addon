@@ -10,9 +10,9 @@ _G.R41 = R41
 ---------------------------------------------------------------------------
 -- 設定
 ---------------------------------------------------------------------------
-R41.VERSION = "0.4.1"
+R41.VERSION = "0.5.0"
 R41.BETA = true
-R41.BUILD = "標示測試"   -- 個人試用版的標記；對外報到的版本仍是 R41.VERSION
+R41.BUILD = nil          -- 個人試用版才填標記（例如「標示測試」）；對外報到的版本是 R41.VERSION
 R41.VERSION_LABEL = R41.VERSION .. (R41.BETA and " BETA" or "") .. (R41.BUILD and (" " .. R41.BUILD) or "")
 R41.PREFIX = "R41"
 R41.PROTO = "1"
@@ -215,6 +215,8 @@ local function initDB()
   if db.alert == nil then db.alert = true end           -- 新需求、新團提示
   if db.autoInvite == nil then db.autoInvite = true end -- 密語 inv 自動邀請
   if db.minimap == nil then db.minimap = true end
+  -- 小地圖圖示右下角的數字：all = 新的則數＋開團中的團數，new = 只顯示新的則數，off = 不顯示
+  if db.badge ~= "all" and db.badge ~= "new" and db.badge ~= "off" then db.badge = "all" end
   -- 分裝規則（預設關：只有自己打開的人當隊長才會說）
   db.loot = db.loot or {}
   if db.loot.on == nil then db.loot.on = false end

@@ -689,16 +689,19 @@ do
   p.usersLbl, p.usersLine, p.uf = usersLbl, UsersLine, uf
 
   -- 第二排開關
-  local alertBtn = Button(p, "", 150, 24)
+  local alertBtn = Button(p, "", 118, 24)
   alertBtn:SetPoint("BOTTOMLEFT", 0, 30)
   alertBtn:SetScript("OnClick", function() R41.db.alert = not R41.db.alert; p:Refresh() end)
-  local invBtn = Button(p, "", 170, 24)
-  invBtn:SetPoint("BOTTOMLEFT", 154, 30)
+  local invBtn = Button(p, "", 148, 24)
+  invBtn:SetPoint("BOTTOMLEFT", 120, 30)
   invBtn:SetScript("OnClick", function() R41.db.autoInvite = not R41.db.autoInvite; p:Refresh() end)
-  local mmBtn = Button(p, "", 150, 24)
-  mmBtn:SetPoint("BOTTOMLEFT", 328, 30)
+  local mmBtn = Button(p, "", 112, 24)
+  mmBtn:SetPoint("BOTTOMLEFT", 270, 30)
   mmBtn:SetScript("OnClick", function() R41.SetMinimap(not R41.db.minimap); p:Refresh() end)
-  p.toggles = { alertBtn, invBtn, mmBtn }
+  local badgeBtn = Button(p, "", 170, 24)
+  badgeBtn:SetPoint("BOTTOMLEFT", 384, 30)
+  badgeBtn:SetScript("OnClick", function() R41.CycleBadge(); p:Refresh() end)
+  p.toggles = { alertBtn, invBtn, mmBtn, badgeBtn }
 
   -- 編輯表單（幹部）
   local form = Overlay(p)
@@ -739,6 +742,7 @@ do
     p.toggles[1]:SetText("新需求提示：" .. (R41.db.alert and "開" or "關"))
     p.toggles[2]:SetText("密我 inv 自動邀請：" .. (R41.db.autoInvite and "開" or "關"))
     p.toggles[3]:SetText("小地圖按鈕：" .. (R41.db.minimap and "開" or "關"))
+    p.toggles[4]:SetText("圖示數字：" .. R41.BadgeName())
     if R41.IsOfficer() then edit:Show() else edit:Hide() end
     p.usersLbl:SetText(p.usersLine())
     if p.uf:IsShown() then p.uf:Fill() end
@@ -958,7 +962,7 @@ local function CreateMinimapButton()
   mm:SetSize(31, 31)
   mm:SetFrameStrata("MEDIUM")
   mm:SetFrameLevel(8)
-  mm:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
+  mm:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   mm:RegisterForDrag("LeftButton")
   mm:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
   local bg = mm:CreateTexture(nil, "BACKGROUND")
@@ -986,9 +990,7 @@ local function CreateMinimapButton()
   mm.glow, mm.badge = glow, badge
 
   mm:SetScript("OnClick", function(self, button)
-    if (button == "MiddleButton" or (button == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown())) and R41.TogglePingBar then
-      R41.TogglePingBar()
-    elseif button == "RightButton" then
+    if button == "RightButton" then
       R41.ShowLoginPopup(true)
     elseif main:IsShown() then
       main:Hide()
@@ -1014,10 +1016,10 @@ local function CreateMinimapButton()
     GameTooltip:AddLine(GOLD .. "R41|r 公會助手 v" .. R41.VERSION_LABEL)
     local np, nr = Counts()
     GameTooltip:AddLine("需求互助 " .. np .. " 則 · 開團中 " .. nr .. " 團", 1, 1, 1)
-    if (R41.unread or 0) > 0 then GameTooltip:AddLine("新的 " .. R41.unread .. " 則", 0.25, 1, 0.25) end
+    if (R41.unread or 0) > 0 then GameTooltip:AddLine("新的 " .. R41.unread .. " 則（打開視窗就歸零）", 0.25, 1, 0.25) end
     GameTooltip:AddLine("線上有裝 R41：" .. #R41.AddonUsers() .. " 人", 1, 1, 1)
     GameTooltip:AddLine("左鍵：打開視窗　右鍵：公告　拖曳：移動", 0.7, 0.7, 0.7)
-    if R41.TogglePingBar then GameTooltip:AddLine("Shift+左鍵或中鍵：標示面板", 0.7, 0.7, 0.7) end
+    GameTooltip:AddLine("右下數字：" .. R41.BadgeName() .. "（/r41 數字 切換）", 0.7, 0.7, 0.7)
     GameTooltip:Show()
   end)
   mm:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
@@ -1030,15 +1032,33 @@ function R41.UpdateMinimap()
   if not mm then return end
   PlaceMinimap()
   local n = R41.unread or 0
-  if n > 0 then
+  local mode = R41.db.badge or "all"
+  if mode ~= "off" and n > 0 then
     mm.badge:SetText(n > 9 and "9+" or tostring(n))
     mm.glow:Show()
   else
     local _, nr = Counts()
-    mm.badge:SetText(nr > 0 and (GREY .. nr .. "|r") or "")
+    mm.badge:SetText((mode == "all" and nr > 0) and (GREY .. nr .. "|r") or "")
     mm.glow:Hide()
   end
   mm:Show()
+end
+
+-- 小地圖圖示右下角的數字
+R41.BADGE_MODES = { "all", "new", "off" }
+R41.BADGE_NAME = { all = "新訊息＋開團數", new = "只顯示新訊息", off = "不顯示" }
+function R41.BadgeName() return R41.BADGE_NAME[(R41.db and R41.db.badge) or "all"] or R41.BADGE_NAME.all end
+function R41.SetBadge(mode)
+  if not R41.BADGE_NAME[mode] then return end
+  R41.db.badge = mode
+  R41.UpdateMinimap()
+end
+function R41.CycleBadge()
+  local cur, nxt = R41.db.badge or "all", "all"
+  for i, m in ipairs(R41.BADGE_MODES) do
+    if m == cur then nxt = R41.BADGE_MODES[i % #R41.BADGE_MODES + 1] end
+  end
+  R41.SetBadge(nxt)
 end
 
 function R41.SetMinimap(on)
@@ -1048,7 +1068,6 @@ end
 
 -- 遊戲內建的插件選單（小地圖旁的方塊按鈕）
 function R41_OnAddonCompartmentClick(_, button)
-  if button == "RightButton" and R41.TogglePingBar then R41.TogglePingBar(); return end
   if main:IsShown() then main:Hide() else main:Show() end
 end
 
@@ -1098,8 +1117,9 @@ SlashCmdList["R41"] = function(msg)
     local names = {}
     for i, u in ipairs(list) do names[i] = u.name .. " v" .. u.v .. (u.old and "（舊版）" or "") end
     R41.Print("線上有裝 R41：" .. #list .. " 人" .. (#names > 0 and ("：" .. table.concat(names, "、")) or ""))
-  elseif msg == "ping" or msg:sub(1, 5) == "ping " or msg == "標示" then
-    R41.PingCommand((msg:match("^ping%s+(.+)$") or ""))
+  elseif msg == "badge" or msg == "數字" then
+    R41.CycleBadge()
+    R41.Print("小地圖圖示數字：" .. R41.BadgeName())
   elseif msg == "dkp" then
     main:Show(); ShowPanel("dkp")
   elseif msg == "alert" or msg == "提示" then
@@ -1118,6 +1138,6 @@ SlashCmdList["R41"] = function(msg)
       .. "，角色全名 " .. R41.FullName(R41.Me()) .. (R41.IsSuperAdmin() and "（最高權限）" or ""))
   else
     R41.Print("R41 v" .. R41.VERSION_LABEL .. "：/r41 打開視窗 · post 需求互助 · raid 開團報名 · info 公告 · who 有裝插件的人 · 規則 發分裝規則 · sync 同步")
-    R41.Print("開關：popup 登入跳窗 · alert 新需求提示 · inv 密語自動邀請 · minimap 小地圖按鈕 · sound 音效設定 · mute 靜音 · ping 標示面板 · debug 除錯")
+    R41.Print("開關：popup 登入跳窗 · alert 新需求提示 · inv 密語自動邀請 · minimap 小地圖按鈕 · sound 音效設定 · mute 靜音 · 數字 小地圖圖示數字 · debug 除錯")
   end
 end
