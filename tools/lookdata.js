@@ -8,7 +8,7 @@ function lookData(chars,items,scope){
  const ix=new Map(items.map((x,i)=>[x[0]+x[1],i+1])),E=[],G=[],idx=(A,v)=>{let i=A.indexOf(v);if(i<0)i=A.push(v)-1;return i+1};
  let newest=0;const P=[];
  for(const c of chars){newest=Math.max(newest,c.at);
-  const g=[];for(const [s,id,n,e] of c.items){const k=LSL.indexOf(s);if(k<0)continue;if(!ix.has(id+n))throw Error('item '+id+n);g.push([LNO[k],ix.get(id+n),e?idx(E,cl(e.replace(/,/g,'，'))):0])}
+  const g=[];for(const [s,id,n,e] of c.items.slice().sort((a,b)=>LSL.indexOf(a[0])-LSL.indexOf(b[0]))){const k=LSL.indexOf(s);if(k<0)continue;if(!ix.has(id+n))throw Error('item '+id+n);g.push([LNO[k],ix.get(id+n),e?idx(E,cl(e.replace(/,/g,'，'))):0])}
   g.sort((a,b)=>a[0]-b[0]);
   const s=c.st,full=s&&s.ar!=null,sp=c.spec.filter(x=>x[1]).slice().sort((x,y)=>y[1]-x[1]).map(x=>cl(x[0])+x[1]).join('/');
   const st=full?[s.ar,...s.hit,...s.cr,s.heal,...s.res].map(num).join(','):'';
