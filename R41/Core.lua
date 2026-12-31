@@ -10,10 +10,11 @@ _G.R41 = R41
 ---------------------------------------------------------------------------
 -- 設定
 ---------------------------------------------------------------------------
-R41.VERSION = "0.7.0"
+R41.VERSION = "0.7.2"
 R41.BETA = true
-R41.BUILD = nil            -- 個人試用版才填標記（例如「標示測試」）；對外報到的版本是 R41.VERSION
-R41.VERSION_LABEL = R41.VERSION .. (R41.BETA and " BETA" or "") .. (R41.BUILD and (" " .. R41.BUILD) or "")
+R41.SHOWN_VERSION = nil    -- 試用版才填：畫面上顯示的版本。正式放上網站時改 R41.VERSION，這行和 BUILD 改回 nil
+R41.BUILD = nil            -- 試用版才填標記；對外報到的版本是 R41.VERSION（免得別人被提醒去下載還沒公開的版本）
+R41.VERSION_LABEL = (R41.SHOWN_VERSION or R41.VERSION) .. (R41.BETA and " BETA" or "") .. (R41.BUILD and (" " .. R41.BUILD) or "")
 R41.PREFIX = "R41"
 R41.PROTO = "1"
 R41.SITE = "r41.site"

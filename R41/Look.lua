@@ -31,7 +31,8 @@ L.CHANNELS = {
   { key = "raid", name = "團隊", on = true, ev = { "CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER", "CHAT_MSG_RAID_WARNING" } },
   { key = "whisper", name = "密語", on = true, ev = { "CHAT_MSG_WHISPER", "CHAT_MSG_WHISPER_INFORM" } },
   { key = "say", name = "說、大喊", on = false, ev = { "CHAT_MSG_SAY", "CHAT_MSG_YELL" } },
-  { key = "channel", name = "綜合、交易等頻道", on = false, ev = { "CHAT_MSG_CHANNEL" } },
+  { key = "lfg", name = "尋求組隊頻道", on = true, ev = {} },   -- 也是 CHAT_MSG_CHANNEL，用 L.IsLFG 分出來
+  { key = "channel", name = "綜合、交易等其他頻道", on = false, ev = { "CHAT_MSG_CHANNEL" } },
 }
 local evKey = {}
 for _, c in ipairs(L.CHANNELS) do for _, e in ipairs(c.ev) do evKey[e] = c.key end end
@@ -40,6 +41,21 @@ local function secret(...)
   if issecretvalue then
     for i = 1, select("#", ...) do
       if issecretvalue((select(i, ...))) then return true end
+    end
+  end
+  return false
+end
+
+-- 是不是「尋求組隊」頻道。先看官方的頻道編號（26；舊的經典版是 24），再看名字
+-- （玩家自己開的同名頻道沒有編號，英文客戶端叫 LookingForGroup）。頻道的編號和名字不會被鎖住。
+L.LFG_ID = { [26] = true, [24] = true }
+local LFG_NAMES = { "尋求組隊", "寻求组队", "lookingforgroup" }
+function L.IsLFG(channelName, zoneID, baseName)
+  if not secret(zoneID) and L.LFG_ID[zoneID or 0] then return true end
+  for _, n in ipairs({ baseName or "", channelName or "" }) do
+    if not secret(n) and type(n) == "string" then
+      n = n:lower():gsub("%s", "")
+      for _, w in ipairs(LFG_NAMES) do if n:find(w, 1, true) then return true end end
     end
   end
   return false
@@ -249,12 +265,7 @@ end
 local markCache, markAt = {}, 0
 function L.ClearMarks() markCache = {} end
 
-local function classColor(class)
-  local c = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
-  return c and c.colorStr or "ffcccccc"
-end
-
--- 標示裡的字，例如「德魯伊 裝等61.1」；沒有可以標的回 nil
+-- 標示裡的字，例如「裝等:61.1」（不寫職業，也不用職業顏色）；沒有可以標的回 nil
 function L.MarkText(name, guidClass, guidLevel)
   local t = now()
   if t - markAt > 60 then markCache, markAt = {}, t end
@@ -262,16 +273,15 @@ function L.MarkText(name, guidClass, guidLevel)
   if c ~= nil then return c or nil end
   local r = L.Get(name)
   local class = (r and r.class) or guidClass or (R41.rosterClass and R41.rosterClass[name])
-  local cn = class and L.CLASS_NAME[class]
   local lv = guidLevel or (R41.rosterLevel and R41.rosterLevel[name])
   local text
-  if r and r.ilvl then text = (cn and cn .. " " or "") .. "裝等" .. L.Fmt(r.ilvl)
-  elseif lv and lv > 0 and lv < 60 then text = (cn and cn .. " " or "") .. lv .. "級"
+  if r and r.ilvl then text = "裝等:" .. L.Fmt(r.ilvl)
+  elseif lv and lv > 0 and lv < 60 then text = lv .. "級"
   else
     local d = L.DB()
-    if r or (d and d.unknown) then text = (cn and cn .. " " or "") .. "裝等?" end
+    if r or (d and d.unknown) then text = "裝等:?" end
   end
-  if text then text = "|c" .. classColor(class) .. text .. "|r" end
+  if text then text = "|cfff2b632" .. text .. "|r" end
   -- 不知道職業的先不記，免得下次知道了還顯示舊的
   if class or r then markCache[name] = text or false end
   return text
@@ -298,8 +308,10 @@ function L.Sender(sender, guid)
   return name, class, level
 end
 
-function L.Wants(event)
+-- 後面三個只有頻道訊息才用得到：頻道全名、官方編號、不含地區的名字
+function L.Wants(event, channelName, zoneID, baseName)
   local d, k = L.DB(), evKey[event]
+  if k == "channel" and L.IsLFG(channelName, zoneID, baseName) then k = "lfg" end
   return d ~= nil and d.on and k ~= nil and d.ch[k] == true
 end
 
@@ -307,8 +319,8 @@ end
 -- 所以先把名字的連結收尾，再開一個自己的連結，最後的「]」和收尾由遊戲補上。
 -- 只動顯示的名字，不碰訊息和寄件人，回密語（R）才不會受影響。
 local function addMark(event, decorated, ...)
-  local _, sender, _, _, _, _, _, _, _, _, _, guid, _, _, discord = ...
-  if not L.Wants(event) then return nil end
+  local _, sender, _, chName, _, _, zoneID, _, baseName, _, _, guid, _, _, discord = ...
+  if not L.Wants(event, chName, zoneID, baseName) then return nil end
   if secret(decorated, sender) or type(decorated) ~= "string" then return nil end
   if type(discord) == "table" and not secret(discord.userID) and discord.userID and discord.userID ~= 0 then return nil end
   local name, class, level = L.Sender(sender, guid)
@@ -353,8 +365,11 @@ end
 -- 最近講話的人（查詢視窗左邊；聊天視窗標不出來時也能從這裡點）
 ---------------------------------------------------------------------------
 L.recent = {}
-function L.Note(event, sender, guid)
-  if not L.Wants(event) then return end
+function L.Note(event, sender, guid, chName, zoneID, baseName)
+  if event == "CHAT_MSG_CHANNEL" and not secret(chName, zoneID) then
+    L.lastChannel = tostring(chName) .. "（編號 " .. tostring(zoneID) .. "）" .. (secret(sender) and "鎖住" or "")
+  end
+  if not L.Wants(event, chName, zoneID, baseName) then return end
   local name, class = L.Sender(sender, guid)
   if not name or name == R41.Me() then return end
   for i, e in ipairs(L.recent) do
@@ -455,8 +470,8 @@ ev:SetScript("OnEvent", function(_, event, ...)
     L.DropOld()
     L.InstallHooks()
   else
-    local _, sender, _, _, _, _, _, _, _, _, _, guid = ...
-    local ok, err = pcall(L.Note, event, sender, guid)
+    local _, sender, _, chName, _, _, zoneID, _, baseName, _, _, guid = ...
+    local ok, err = pcall(L.Note, event, sender, guid, chName, zoneID, baseName)
     if not ok then L.lastError = tostring(err) end
   end
 end)

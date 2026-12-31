@@ -309,7 +309,7 @@ bg:SetColorTexture(0.05, 0.04, 0.02, 0.98)
 o:Hide()
 local oh = Label(o, GOLD .. "聊天標示設定|r", "GameFontNormalLarge")
 oh:SetPoint("TOPLEFT", 16, -14)
-local ohint = Label(o, "打開的頻道，有人講話時名字旁會顯示職業和裝等，點一下就能查他。", nil, 560)
+local ohint = Label(o, "打開的頻道，有人講話時名字旁會顯示裝等，點一下就能查他。", nil, 560)
 ohint:SetPoint("TOPLEFT", 16, -40)
 local toggles = {}
 local function Toggle(i, text, get, set)
@@ -323,7 +323,7 @@ Toggle(1, "聊天標示", function() return L.DB().on end, function(v) L.DB().on
 for i, c in ipairs(L.CHANNELS) do
   Toggle(i + 1, c.name, function() return L.DB().ch[c.key] end, function(v) L.DB().ch[c.key] = v end)
 end
-Toggle(#L.CHANNELS + 2, "查不到的人也標「裝等?」", function() return L.DB().unknown end, function(v) L.DB().unknown = v end)
+Toggle(#L.CHANNELS + 2, "查不到的人也標「裝等:?」", function() return L.DB().unknown end, function(v) L.DB().unknown = v end)
 local onote = Label(o, "", nil, 560)
 onote:SetPoint("TOPLEFT", 16, -62 - (#L.CHANNELS + 2) * 30 - 6)
 local oc = Button(o, "關閉設定", 100, 24)

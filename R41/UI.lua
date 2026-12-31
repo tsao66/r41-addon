@@ -1512,7 +1512,7 @@ SlashCmdList["R41"] = function(msg)
     R41.db.debug = not R41.db.debug
     R41.Print("除錯訊息：" .. (R41.db.debug and "開" or "關") .. "，待送訊息 " .. R41.QueueSize() .. " 則，你的公會階級 "
       .. tostring(R41.RankOf(R41.Me())) .. (R41.IsOfficer() and "（幹部）" or "")
-      .. "，資料檔 " .. tostring(R41.Look and R41.Look.count) .. " 人" .. (R41.Look and R41.Look.lastError and ("，標示錯誤 " .. R41.Look.lastError) or "")
+      .. "，資料檔 " .. tostring(R41.Look and R41.Look.count) .. " 人" .. (R41.Look and R41.Look.lastChannel and ("，最近頻道 " .. R41.Look.lastChannel) or "") .. (R41.Look and R41.Look.lastError and ("，標示錯誤 " .. R41.Look.lastError) or "")
       .. "，角色全名 " .. R41.FullName(R41.Me()) .. (R41.IsSuperAdmin() and "（最高權限）" or ""))
   else
     R41.Print("R41 v" .. R41.VERSION_LABEL .. "：/r41 打開視窗 · post 需求互助 · raid 開團報名 · info 公告 · who 有裝插件的人 · 裝備 [名字] 看成員裝備 · 查 [名字] 查裝等 · 標示 聊天標示設定 · 查龍火 團長查龍火護符 · 規則 發分裝規則 · sync 同步")
