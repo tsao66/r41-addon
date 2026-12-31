@@ -2,3 +2,5 @@
 *.zip
 .DS_Store
 Thumbs.db
+# 玩家資料，不進公開 repo
+R41/LookData.lua

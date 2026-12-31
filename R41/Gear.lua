@@ -198,6 +198,14 @@ local function entry(name)
   return c
 end
 
+-- 記下觀察到的裝備（聊天查裝等也用這份）
+function G.Store(name, eq, src, class)
+  local c = entry(name)
+  if c.eqSrc == "r41" and now() - (c.eqT or 0) < 30 then return end
+  c.eq, c.eqT, c.eqSrc = eq, now(), src
+  if class then c.cls = class end
+end
+
 function G.Get(name)
   local d = db()
   if name == R41.Me() then return G.Mine() end
@@ -369,6 +377,10 @@ local function nextInspect()
   if G.inspecting then return end
   local job = table.remove(G.inspectQueue, 1)
   if not job then return end
+  if InCombatLockdown and InCombatLockdown() then
+    job.cb(nil, "戰鬥中不觀察")
+    return nextInspect()
+  end
   -- 位置可能換了，再找一次
   local unit = job.unit
   if not (UnitGUID and UnitGUID(unit) == job.guid) then unit = G.UnitFor(job.name) end
@@ -404,6 +416,7 @@ end
 -- 排進觀察；回傳 false + 原因表示現在不能看
 function G.Inspect(name, cb)
   if not NotifyInspect then return false, "這個版本不能觀察" end
+  if InCombatLockdown and InCombatLockdown() then return false, "戰鬥中不觀察" end
   if InspectFrame and InspectFrame.IsShown and InspectFrame:IsShown() then return false, "你正打開觀察視窗" end
   local unit = G.UnitFor(name)
   if not unit then return false, "不在隊伍裡，也不是你的目標" end

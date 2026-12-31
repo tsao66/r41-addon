@@ -10,9 +10,9 @@ _G.R41 = R41
 ---------------------------------------------------------------------------
 -- 設定
 ---------------------------------------------------------------------------
-R41.VERSION = "0.6.0"
+R41.VERSION = "0.7.0"
 R41.BETA = true
-R41.BUILD = nil          -- 個人試用版才填標記（例如「標示測試」）；對外報到的版本是 R41.VERSION
+R41.BUILD = nil            -- 個人試用版才填標記（例如「標示測試」）；對外報到的版本是 R41.VERSION
 R41.VERSION_LABEL = R41.VERSION .. (R41.BETA and " BETA" or "") .. (R41.BUILD and (" " .. R41.BUILD) or "")
 R41.PREFIX = "R41"
 R41.PROTO = "1"
@@ -105,8 +105,8 @@ R41.MyRealm = myRealm
 
 -- 名字統一成「主名 次名」：去掉後面的「-伺服器」、前後空白，中間多個空白算一個
 local function norm(name)
-  if type(name) ~= "string" or name == "" then return nil end
   if issecretvalue and issecretvalue(name) then return nil end
+  if type(name) ~= "string" or name == "" then return nil end
   local n = name:gsub("^%s+", ""):gsub("%s+$", "")
   n = n:gsub("%-[^%s%-]*$", ""):gsub("%s+$", ""):gsub("%s+", " ")
   if n == "" then return nil end
@@ -116,6 +116,7 @@ R41.Norm = norm
 
 -- UnitName 的兩個回傳值 → 「主名 次名」（永恆把次名放在原本伺服器名的位置；是自己伺服器名才不接）
 function R41.JoinName(name, second)
+  if issecretvalue and (issecretvalue(name) or issecretvalue(second)) then return nil end
   if type(name) ~= "string" or name == "" then return nil end
   if type(second) == "string" and second ~= "" and not name:find(" ", 1, true)
      and second:gsub("%s", "") ~= myRealm() then
@@ -358,6 +359,7 @@ end
 R41.rank = {}
 R41.online = {}       -- 公會名單上誰在線上（名字 -> true/false）
 R41.rosterClass = {}
+R41.rosterLevel = {}
 R41.rosterAt = 0
 R41.rosterFull = {}   -- 名字 -> 公會名單上的完整名字（密語用）
 local flagCache = {}
@@ -366,20 +368,22 @@ function R41.RefreshRoster()
   if not IsInGuild or not IsInGuild() then return end
   local n = GetNumGuildMembers and GetNumGuildMembers() or 0
   if n == 0 then return end
-  local rank, online, cls = {}, {}, {}
+  local rank, online, cls, lvl = {}, {}, {}, {}
   for i = 1, n do
-    local name, _, rankIndex, _, _, _, _, _, isOnline, _, classToken = GetGuildRosterInfo(i)
+    local name, _, rankIndex, level, _, _, _, _, isOnline, _, classToken = GetGuildRosterInfo(i)
     if name then
       local k = norm(name)
       if k then R41.rosterFull[k] = name end
       rank[k] = rankIndex
       online[k] = isOnline and true or false
       if type(classToken) == "string" then cls[k] = classToken end
+      if type(level) == "number" then lvl[k] = level end
     end
   end
   R41.rank = rank
   R41.online = online
   R41.rosterClass = cls
+  R41.rosterLevel = lvl
   R41.rosterAt = now()
   flagCache = {}
 end
